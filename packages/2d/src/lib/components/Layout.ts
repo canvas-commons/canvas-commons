@@ -25,6 +25,7 @@ import {
   threadable,
   tween,
   unwrap,
+  useLogger,
 } from '@canvas-commons/core';
 import {
   Vector2LengthSignal,
@@ -1689,14 +1690,26 @@ export class Layout extends Node {
     timing: TimingFunction = easeInOutCubic,
     animate?: LayoutAnimateCallback,
   ): ThreadGenerator {
-    const nodes = Array.isArray(node) ? node : [node];
+    const {allowed: nodes, circular} = this.partitionCircular(
+      Array.isArray(node) ? node : [node],
+    );
+    for (const rejected of circular) {
+      useLogger().error({
+        message:
+          'Cannot animate inserting a node into itself or one of its descendants.',
+        inspect: rejected.key,
+      });
+    }
+    if (nodes.length === 0) {
+      return;
+    }
     const layoutNodes: Layout[] = [];
     for (const n of nodes) {
       if (n instanceof Layout) layoutNodes.push(n);
     }
 
     if (layoutNodes.length !== nodes.length) {
-      super.insert(node, index);
+      super.insert(nodes, index);
       return;
     }
 

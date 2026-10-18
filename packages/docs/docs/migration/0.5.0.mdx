@@ -22,3 +22,33 @@ const height = node.absoluteScale().y * node.height();
 // 0.5.0
 const height = Math.abs(node.absoluteScale().y) * node.height();
 ```
+
+### `freezeLayout` keeps flex on
+
+0.4.0: `freezeLayout` turns `layoutChildren` off. 0.5.0: it keeps flex on. The
+children are pinned at their drawn positions, and the layout keeps the size it
+has at freeze time until `thawLayout`. A child with an automatic size keeps the
+size it had at freeze time too. Do not set `layoutChildren` back after a
+`thawLayout`.
+
+### `transitionTo` moves a plain `Node`
+
+0.4.0: `transitionTo` kept the world pose of a node that no layout places, so
+the node did not move. 0.5.0: the node keeps its local position and glides from
+where it was drawn to that position in the new parent. While it moves, it is
+drawn above the scene, outside the clip and the order of the new parent. To keep
+the world pose, use `reparent`, which does not animate.
+
+### `Layout.runFreezeThawTween` is removed
+
+0.4.0: a subclass of `Layout` can call the protected `runFreezeThawTween`.
+0.5.0: the method does not exist. Use `editLayout` to animate a change of layout
+properties, or `freezeLayout` and `thawLayout` to move children by hand:
+
+{/* prettier-ignore */}
+```ts
+// 0.4.0
+yield* this.runFreezeThawTween(children, before, after, oldSize, newSize, 1);
+// 0.5.0
+yield* layout.editLayout(1, node => node.direction('column'));
+```

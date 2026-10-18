@@ -765,7 +765,7 @@ export class Txt extends Shape {
           ? desiredMaxWidth
           : null;
     if (wrapWidth === null && containerWidth && this.textWrap() !== false) {
-      const computedWidth = this.computedSize().x;
+      const computedWidth = this.layoutSize().x;
       if (Number.isFinite(computedWidth)) {
         wrapWidth = computedWidth;
       }
@@ -1206,6 +1206,8 @@ export class Txt extends Shape {
   }
 
   private lastMeasureKey: unknown[] | null = null;
+  /** The widths the latest yoga measurements returned, newest first, with the width each wrapped at. */
+  private readonly measuredWidths: {width: number; maxWidth: number}[] = [];
   /** Exclusion key the last yoga measurement read, until it is settled. */
   private measuredExclusionKey: unknown[] | null = null;
   private measureFuncReady = false;
@@ -2327,11 +2329,14 @@ export class Txt extends Shape {
     if (typeof desiredWidth === 'number') {
       return desiredWidth;
     }
-    // Flex/percent Txts have no numeric width; wrap at the yoga-resolved one.
-    const computedWidth = this.computedSize().x;
-    return Number.isFinite(computedWidth)
-      ? computedWidth
-      : Number.POSITIVE_INFINITY;
+    // Flex/percent Txts have no numeric width; wrap at the drawn one.
+    const width = this.computedSize().x;
+    if (!Number.isFinite(width)) return Number.POSITIVE_INFINITY;
+    // A box that shrinks to its text is narrower than the width it wrapped at.
+    const measured = this.measuredWidths.find(
+      one => Math.abs(one.width - width) < 0.5 && one.maxWidth >= width,
+    );
+    return measured?.maxWidth ?? width;
   }
 
   @computed()
@@ -2358,6 +2363,8 @@ export class Txt extends Shape {
     this.measuredExclusionKey = this.exclusionKey();
     if (!placed) return {width: 0, height: 0};
     const measured = widthMode === MeasureMode.Exactly ? width : placed.width;
+    this.measuredWidths.unshift({width: measured, maxWidth: effectiveMax});
+    this.measuredWidths.length = Math.min(this.measuredWidths.length, 4);
     return {width: measured, height: placed.height};
   }
 
@@ -2815,6 +2822,10 @@ export class Txt extends Shape {
       : BBox.fromSizeCentered(this.computedSize());
     // Pad vertically for glyphs that overshoot the line box.
     return box.expand([0, this.fontSize() * 0.5]).expand(stroke);
+  }
+
+  protected override layoutSize(): Vector2 {
+    return this.parentTxt() ? this.computedSize() : super.layoutSize();
   }
 
   @computed()

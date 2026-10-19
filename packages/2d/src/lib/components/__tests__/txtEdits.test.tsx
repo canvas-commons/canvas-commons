@@ -1,12 +1,13 @@
 import {all, cancel, waitFor} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
 import {insert, remove, replace} from '../../code/CodeFragment';
+import {TypedTransitions} from '../../content/transitions';
 import {Txt} from '../Txt';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
 import {mockTextContext} from './mockTextContext';
 import {recordingTextContext} from './recordingTextContext';
-import {add, lineTexts} from './sceneFixtures';
+import {add, lineTexts, penX, timeAt} from './sceneFixtures';
 import {
   Source,
   Whole,
@@ -69,7 +70,7 @@ describe('Txt edits', () => {
     expectContinuous(
       txt => txt.text.replace([4, 9], 'very slow', 1),
       txt => txt.text.remove([0, 4], 1),
-      () => (<Txt fill={'white'}>{Source}</Txt>) as Txt,
+      () => new Txt({fill: 'white', text: Source}),
     ),
   );
 
@@ -95,23 +96,26 @@ describe('Txt edits', () => {
       txt => txt.text.replace([0, 4], 'שלום ', 1),
       txt => txt.text.insert(20, ' עולם', 1),
       () =>
-        (
-          <Txt width={160} textWrap textDirection={'rtl'} fill={'white'}>
-            {Source}
-          </Txt>
-        ) as Txt,
+        new Txt({
+          width: 160,
+          textWrap: true,
+          textDirection: 'rtl',
+          fill: 'white',
+          text: Source,
+        }),
     ),
   );
 
   it(
     'edits a span inside the text of its root',
     generatorTest(function* () {
-      const span = (<Txt fill={'red'}>brown</Txt>) as Txt;
-      const txt = (
-        <Txt width={160} textWrap fill={'white'}>
-          The quick {span} fox jumps over the lazy dog.
-        </Txt>
-      ) as Txt;
+      const span = new Txt({fill: 'red', text: 'brown'});
+      const txt = new Txt({
+        width: 160,
+        textWrap: true,
+        fill: 'white',
+        children: ['The quick ', span, ' fox jumps over the lazy dog.'],
+      });
       add(txt);
       yield span.text.replace([0, 5], 'grey', 1);
       yield* waitFor(0.3);
@@ -133,7 +137,7 @@ describe('Txt edits', () => {
   it(
     'grows the box of an unwrapped text from its drawn size',
     generatorTest(function* () {
-      const txt = (<Txt fill={'white'}>{Source}</Txt>) as Txt;
+      const txt = new Txt({fill: 'white', text: Source});
       add(txt);
       const from = txt.size();
       yield txt.text.replace([4, 9], 'very slow', 1);
@@ -203,19 +207,16 @@ describe('Txt edits', () => {
     'draws the words an edit appends inside the box it fits',
     generatorTest(function* () {
       const build = () =>
-        (
-          <Txt
-            autoSize
-            width={300}
-            height={120}
-            fontSize={40}
-            fontFamily={'Fit'}
-            textWrap
-            fill={'white'}
-          >
-            {Source}
-          </Txt>
-        ) as Txt;
+        new Txt({
+          autoSize: true,
+          width: 300,
+          height: 120,
+          fontSize: 40,
+          fontFamily: 'Fit',
+          textWrap: true,
+          fill: 'white',
+          text: Source,
+        });
       const txt = build();
       add(txt);
       const size = txt.effectiveFontSize();
@@ -334,12 +335,13 @@ describe('Txt edits', () => {
   it(
     'reports the offsets of an edit on a span in the text of the span',
     generatorTest(function* () {
-      const span = (<Txt fill={'red'}>brown</Txt>) as Txt;
-      const txt = (
-        <Txt width={160} textWrap fill={'white'}>
-          The quick {span} fox jumps over the lazy dog.
-        </Txt>
-      ) as Txt;
+      const span = new Txt({fill: 'red', text: 'brown'});
+      const txt = new Txt({
+        width: 160,
+        textWrap: true,
+        fill: 'white',
+        children: ['The quick ', span, ' fox jumps over the lazy dog.'],
+      });
       add(txt);
       const edit = span.text.replace([0, 5], 'grey', 1);
       expect(edit.leaving).toEqual([[0, 5]]);
@@ -376,6 +378,58 @@ describe('Txt edits', () => {
       expect(target).toBe(`Big ${Source.replace('quick', 'slow')}`);
       const [[from, to]] = second.arriving;
       expect(target.substring(from, to)).toBe('slow');
+    }),
+  );
+
+  it(
+    'types an edit in three phases with the typed transitions',
+    generatorTest(function* () {
+      const build = () =>
+        new Txt({fill: 'white', transitions: TypedTransitions, text: Source});
+      const txt = build();
+      add(txt);
+      const target = Source.replace('brown', 'crimson');
+      const from = penX(glyphs(txt), 'x');
+      const to = penX(glyphs(atRest(target, build)), 'x');
+      const paints = () => {
+        const {calls, context} = recordingTextContext();
+        txt.render(context);
+        return calls;
+      };
+      yield txt.text.replace([10, 15], 'crimson', 1);
+
+      yield* waitFor(timeAt(1 / 6));
+      const [old] = paints().filter(call => call.text.startsWith('br'));
+      expect(old.scale).toBeLessThan(1);
+      expect(old.scale).toBeGreaterThan(0);
+      expect(penX(glyphs(txt), 'x')).toBeCloseTo(from);
+
+      yield* waitFor(timeAt(1 / 2) - timeAt(1 / 6));
+      expect(penX(glyphs(txt), 'x')).toBeCloseTo((from + to) / 2);
+      expect(paints().filter(call => call.text.startsWith('cr'))).toEqual([]);
+
+      yield* waitFor(timeAt(5 / 6) - timeAt(1 / 2));
+      const [typed] = paints().filter(call => call.text.startsWith('cr'));
+      expect('crimson'.startsWith(typed.text)).toBe(true);
+      expect(typed.text.length).toBeLessThan('crimson'.length);
+
+      yield* waitFor(2);
+      expect(glyphs(txt)).toEqual(glyphs(atRest(target, build)));
+    }),
+  );
+
+  it(
+    'draws every character of incoming text with the default transitions',
+    generatorTest(function* () {
+      const txt = new Txt({fill: 'white', text: Source});
+      add(txt);
+      yield txt.text.replace([10, 15], 'crimson', 1);
+      yield* waitFor(timeAt(3 / 4));
+      const {calls, context} = recordingTextContext();
+      txt.render(context);
+      expect(
+        calls.filter(call => call.text.startsWith('cr')).map(call => call.text),
+      ).toEqual(['crimson']);
     }),
   );
 });

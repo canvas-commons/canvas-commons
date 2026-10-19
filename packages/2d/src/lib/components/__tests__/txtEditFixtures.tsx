@@ -26,11 +26,7 @@ export function glyphs(node: Txt): string[] {
 export const Source = 'The quick brown fox jumps over the lazy dog.';
 
 export function paragraph(): Txt {
-  return (
-    <Txt width={160} textWrap fill={'white'}>
-      {Source}
-    </Txt>
-  ) as Txt;
+  return new Txt({width: 160, textWrap: true, fill: 'white', text: Source});
 }
 
 /** A node that shows `text` without having been edited. */

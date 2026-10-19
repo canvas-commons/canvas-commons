@@ -18,7 +18,7 @@ const InsertWord: EditStep = txt => txt.text.insert(20, ' big', 1);
 const InsertAgain: EditStep = txt => txt.text.insert(0, 'Look! ', 1);
 
 function build(props: TxtProps, text = Source) {
-  return () => (<Txt fill={'white'} {...props} children={text} />) as Txt;
+  return () => new Txt({fill: 'white', ...props, children: text});
 }
 
 const SoftHyphens = 'The quick brown fox jumps over the lazy dog.'.replace(

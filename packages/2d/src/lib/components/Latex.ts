@@ -496,12 +496,12 @@ export class Latex extends SVGNode {
     const ghosts = new Node({});
     ghosts.children(this.ghostNodes);
     ghosts.scale(this.wrapperScale);
-    this.add(ghosts);
+    this.addOwned(ghosts);
 
     const overlay = new Node({});
     overlay.children(this.fragmentOverlay);
     overlay.scale(this.wrapperScale);
-    this.add(overlay);
+    this.addOwned(overlay);
   }
 
   protected override calculateWrapperScale(

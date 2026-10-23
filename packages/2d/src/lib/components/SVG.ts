@@ -117,7 +117,7 @@ export class SVG extends Shape {
     this.wrapper = new Node({});
     this.wrapper.children(this.documentNodes);
     this.wrapper.scale(this.wrapperScale);
-    this.add(this.wrapper);
+    this.addOwned(this.wrapper);
   }
 
   /**

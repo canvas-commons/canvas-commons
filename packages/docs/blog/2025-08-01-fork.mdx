@@ -46,7 +46,7 @@ Chroma.js has been updated to v3, which brings new color spaces (`lab`, `lch`,
 
 ```tsx editor mode=preview
 import {Rect, makeScene2D} from '@canvas-commons/2d';
-import {createRef, Color, linear} from '@canvas-commons/core';
+import {createRef, Color, linear, useScene} from '@canvas-commons/core';
 
 export default makeScene2D(function* (view) {
   const v = useScene().variables;
@@ -68,7 +68,7 @@ space, which is much more ergonomic than trying to unwrap transform matrices.
 
 ```tsx editor mode=preview
 import {Rect, makeScene2D} from '@canvas-commons/2d';
-import {createRef, Vector2, waitFor} from '@canvas-commons/core';
+import {createRef, useScene, Vector2, waitFor} from '@canvas-commons/core';
 
 export default makeScene2D(function* (view) {
   const v = useScene().variables;
@@ -117,7 +117,7 @@ a cross-hatching, sketchy style.
 
 ```tsx editor mode=preview
 import {Circle, makeScene2D, Rect} from '@canvas-commons/2d';
-import {all, createRef, waitFor} from '@canvas-commons/core';
+import {all, createRef, useScene, waitFor} from '@canvas-commons/core';
 
 export default makeScene2D(function* (view) {
   const v = useScene().variables;
@@ -173,7 +173,7 @@ than garbled string tweening the `src` URL.
 
 ```tsx editor mode=preview ratio=16/9
 import {Img, Layout, makeScene2D, Txt} from '@canvas-commons/2d';
-import {createRef, waitFor} from '@canvas-commons/core';
+import {createRef, useScene, waitFor} from '@canvas-commons/core';
 
 export default makeScene2D(function* (view) {
   const v = useScene().variables;
@@ -228,7 +228,7 @@ shapes.
 
 ```tsx editor mode=preview
 import {Latex, manimMorpher, makeScene2D} from '@canvas-commons/2d';
-import {createRef, waitFor} from '@canvas-commons/core';
+import {createRef, useScene, waitFor} from '@canvas-commons/core';
 
 export default makeScene2D(function* (view) {
   const v = useScene().variables;

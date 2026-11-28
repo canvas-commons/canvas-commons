@@ -30,6 +30,7 @@ src/editor.ts        CodeMirror with diagnostics and completions.
 src/ts-*.ts          The language-service worker, its client and the CM bridge.
 src/manifest.ts      The shape of a vendor build's output.
 src/build-vendor.ts  The vendor build. src/type-pack.ts builds its types.json.
+src/type-check.ts    The editor's diagnostics in Node, for build-time checks.
 src/cli.ts           Command-line entry for the vendor build.
 ```
 

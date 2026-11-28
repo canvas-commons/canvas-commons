@@ -23,6 +23,7 @@ export default defineConfig([
       'src/manifest.ts',
       'src/protocol.ts',
       'src/snippets.ts',
+      'src/type-check.ts',
       'src/worker.ts',
     ],
     deps: {

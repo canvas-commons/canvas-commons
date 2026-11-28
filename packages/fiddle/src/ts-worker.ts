@@ -1,8 +1,10 @@
-import {
-  createSystem,
-  createVirtualTypeScriptEnvironment,
-} from '@typescript/vfs';
 import ts from 'typescript';
+import {
+  createTypePackEnvironment,
+  fileDiagnostics,
+  type FetchedTypePack,
+  type TypePackEnvironment,
+} from './ts-environment';
 import type {
   TsCodeAction,
   TsCompletionDetails,
@@ -15,16 +17,7 @@ import type {
 import {isAllowlistedSpecifier} from './ts-protocol';
 import {rankCompletionEntries, type ContextualScope} from './ts-ranking';
 
-/**
- * The part of a type pack the worker reads.
- */
-export interface FetchedTypePack {
-  tsVersion: string;
-  compilerOptions: ts.CompilerOptions;
-  files: {path: string; text: string}[];
-  rootPaths: string[];
-  ambientPaths: string[];
-}
+export type {FetchedTypePack};
 
 interface WorkerScope {
   postMessage(message: TsWorkerResponse): void;
@@ -38,9 +31,7 @@ interface WorkerScope {
    global is named self. */
 declare const self: WorkerScope;
 
-type VirtualEnv = ReturnType<typeof createVirtualTypeScriptEnvironment>;
-
-let Environment: VirtualEnv | null = null;
+let Environment: TypePackEnvironment | null = null;
 const DocPaths = new Map<string, string>();
 
 function isStringArray(value: unknown): value is string[] {
@@ -86,27 +77,7 @@ function isTypePack(value: unknown): value is FetchedTypePack {
  * ```
  */
 export function loadTypePack(pack: FetchedTypePack): string {
-  if (pack.tsVersion !== ts.version) {
-    throw new Error(
-      `Type pack was built with typescript@${pack.tsVersion}, ` +
-        `but the worker bundles typescript@${ts.version}.`,
-    );
-  }
-
-  const fsMap = new Map<string, string>();
-  for (const file of pack.files) fsMap.set(file.path, file.text);
-
-  const system = createSystem(fsMap);
-  Environment = createVirtualTypeScriptEnvironment(
-    system,
-    [],
-    ts,
-    pack.compilerOptions,
-  );
-  for (const path of [...pack.rootPaths, ...pack.ambientPaths]) {
-    const text = fsMap.get(path);
-    if (text !== undefined) Environment.createFile(path, text);
-  }
+  Environment = createTypePackEnvironment(pack);
   return pack.tsVersion;
 }
 
@@ -122,7 +93,7 @@ async function handleInit(typesUrl: string): Promise<string> {
   return loadTypePack(pack);
 }
 
-function requireEnv(): VirtualEnv {
+function requireEnv(): TypePackEnvironment {
   if (!Environment) throw new Error('ts-worker: init() has not completed');
   return Environment;
 }
@@ -388,16 +359,7 @@ export function handleCompletionDetails(
 }
 
 function handleDiagnostics(docId: string): TsDiagnostic[] {
-  const service = requireEnv().languageService;
-  const fileName = docFileName(docId);
-  const syntactic = service.getSyntacticDiagnostics(fileName);
-  const semantic = service.getSemanticDiagnostics(fileName);
-  return [...syntactic, ...semantic].map(diagnostic => ({
-    from: diagnostic.start ?? 0,
-    to: (diagnostic.start ?? 0) + (diagnostic.length ?? 0),
-    message: ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'),
-    code: diagnostic.code,
-  }));
+  return fileDiagnostics(requireEnv(), docFileName(docId));
 }
 
 /**

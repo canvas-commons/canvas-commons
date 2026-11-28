@@ -13,7 +13,7 @@ import {dirname, join, resolve} from 'path';
 import {fileURLToPath} from 'url';
 import {build, type Rolldown} from 'vite';
 import type {FiddleImportMap, FiddleVendorManifest} from './manifest';
-import {buildTypePack, findPackageLocation} from './type-pack';
+import {buildTypePack, findPackageLocation, type TypePack} from './type-pack';
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const HARNESS_ENTRY_NAME = 'harness';
@@ -41,6 +41,14 @@ export const CORE_VENDOR_PACKAGES: VendorPackage[] = [
     entryName: 'canvas-commons-2d-jsx-runtime',
   },
 ];
+
+/** Builds the type pack for the modules a fiddle may import. */
+export function buildFiddleTypePack(): TypePack {
+  return buildTypePack(
+    PACKAGE_ROOT,
+    CORE_VENDOR_PACKAGES.map(vendorPackage => vendorPackage.specifier),
+  );
+}
 
 /**
  * Where a vendor build writes, and under what URL its output is served.
@@ -454,12 +462,7 @@ export async function buildFiddleVendor(
     options.csp,
   );
 
-  const typePack = options.skipTypePack
-    ? null
-    : buildTypePack(
-        PACKAGE_ROOT,
-        CORE_VENDOR_PACKAGES.map(vendorPackage => vendorPackage.specifier),
-      );
+  const typePack = options.skipTypePack ? null : buildFiddleTypePack();
   const typesJson = typePack === null ? null : JSON.stringify(typePack);
 
   const hash = computeContentHash(output, frameTemplate, typesJson);

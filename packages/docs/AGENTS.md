@@ -50,8 +50,9 @@ TypeScript language service stay cached across client-side page changes. Editors
 dispose their documents and previews when unmounted. `fiddle.js` writes the
 shared vendored runtime and type pack into `static/fiddle`.
 
-**`remark-fiddle` validates fences only.** It checks ` ``` ` blocks marked
-`editor`, not the `<Fiddle>` JSX blocks that MDX pages can also use.
+**`remark-fiddle` validates fences only.** It compiles and type-checks ` ``` `
+blocks marked `editor`, with the diagnostics the editor shows, but not the
+`<Fiddle>` JSX blocks that MDX pages can also use.
 
 **Live examples use the player web component, not direct core imports.** Code
 blocks tagged as Canvas Commons get rendered through `<canvas-commons-player>`,

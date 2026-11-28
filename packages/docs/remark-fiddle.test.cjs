@@ -35,6 +35,15 @@ test('enforces the runtime import allowlist', async () => {
   );
 });
 
+test('rejects a name the fiddle never imports', async () => {
+  await assert.rejects(
+    validate(
+      "import {makeScene2D} from '@canvas-commons/2d';\nexport default makeScene2D(function* () {\n  useScene();\n});",
+    ),
+    /line 3: Cannot find name 'useScene'/,
+  );
+});
+
 test('accepts inferred type imports in existing docs', async () => {
   await validate(
     "import {PossibleVector2} from '@canvas-commons/core'; const point: PossibleVector2 = [0, 0];",

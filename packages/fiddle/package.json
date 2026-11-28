@@ -33,6 +33,10 @@
       "types": "./lib/worker.d.ts",
       "default": "./lib/worker.js"
     },
+    "./type-check": {
+      "types": "./lib/type-check.d.ts",
+      "default": "./lib/type-check.js"
+    },
     "./ts-worker": {
       "types": "./lib/ts-worker.d.ts",
       "default": "./lib/ts-worker.js"

@@ -1,16 +1,36 @@
-/** Validate each tab with the same compiler used by the browser runtime. */
+let TypeChecker;
+
+function typeChecker() {
+  TypeChecker ??= import('@canvas-commons/fiddle/type-check').then(
+    ({createFiddleTypeChecker}) => createFiddleTypeChecker(),
+  );
+  return TypeChecker;
+}
+
+/**
+ * Validate each tab with the compiler the browser runtime uses and the type
+ * checks its editor shows.
+ */
 async function validateFiddle(source) {
-  const [{compileFiddle}, {parseFiddle}] = await Promise.all([
+  const [{compileFiddle}, {parseFiddle}, check] = await Promise.all([
     import('@canvas-commons/fiddle/compiler'),
     import('@canvas-commons/fiddle/snippets'),
+    typeChecker(),
   ]);
   for (const snippet of parseFiddle(source)) {
-    const result = compileFiddle(snippet.lines.join('\n'));
-    const error = result.diagnostics.find(
+    const code = snippet.lines.join('\n');
+    const error = compileFiddle(code).diagnostics.find(
       diagnostic => diagnostic.severity === 'error',
     );
     if (error) {
       throw new Error(`Invalid fiddle "${snippet.name}": ${error.message}`);
+    }
+    const [typeError] = check(code);
+    if (typeError) {
+      const line = code.slice(0, typeError.from).split('\n').length;
+      throw new Error(
+        `Invalid fiddle "${snippet.name}", line ${line}: ${typeError.message}`,
+      );
     }
   }
 }

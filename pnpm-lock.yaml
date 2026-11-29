@@ -164,13 +164,13 @@ importers:
 
   packages/core:
     dependencies:
+      '@types/chroma-js':
+        specifier: 3.1.2
+        version: 3.1.2
       chroma-js:
         specifier: ^3.2.0
         version: 3.2.0
     devDependencies:
-      '@types/chroma-js':
-        specifier: 3.1.2
-        version: 3.1.2
       jsdom:
         specifier: 'catalog:'
         version: 30.1.1

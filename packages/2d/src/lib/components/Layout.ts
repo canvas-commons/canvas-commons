@@ -943,6 +943,7 @@ export class Layout extends Node {
   declare public yogaNode: YogaNode;
 
   @initial(0)
+  @cloneable(false)
   @signal()
   declare protected readonly layoutLockCounter: SimpleSignal<number, this>;
 

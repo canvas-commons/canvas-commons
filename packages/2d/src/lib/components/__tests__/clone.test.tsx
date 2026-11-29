@@ -91,6 +91,26 @@ describe('clone', () => {
     expect(stretchedClone.width()).toBe(300);
   });
 
+  it('Snapshot clone of a locked layout is not locked', () => {
+    const view = useScene2D().getView();
+    const child = createRef<Rect>();
+    view.add(
+      <Layout layout width={300}>
+        <Rect ref={child} grow={1} height={20} />
+      </Layout>,
+    );
+    child().lockLayout();
+
+    const copy = child().snapshotClone({size: [100, 20]});
+    view.add(
+      <Layout layout width={500}>
+        {copy}
+      </Layout>,
+    );
+
+    expect(copy.width()).toBe(500);
+  });
+
   it('Clone compound signal', () => {
     const signal = Vector2.createSignal(200);
     const template = (<Circle anchor={1} position={signal} />) as Circle;

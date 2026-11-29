@@ -521,7 +521,7 @@ export class Code extends Shape {
         continue;
       }
 
-      if (info.cursor.y === line && info.cursor.x < column) {
+      if (info.cursor.y === line && info.cursor.x <= column) {
         match = info;
         continue;
       }
@@ -529,14 +529,23 @@ export class Code extends Shape {
       break;
     }
 
-    if (!match) return new BBox();
+    const font = this.codeFont();
+    const rows = Math.max(this.contentLayout().size.y, 1);
+    if (!font || line < 0 || line >= rows) return new BBox();
 
     const size = this.computedSize();
+    if (match?.cursor.y === line) {
+      return new BBox(
+        match.position
+          .sub(size.scale(0.5))
+          .addX(match.characterSize.x * (column - match.cursor.x)),
+        match.characterSize,
+      );
+    }
+
     return new BBox(
-      match.position
-        .sub(size.scale(0.5))
-        .addX(match.characterSize.x * (column - match.cursor.x)),
-      match.characterSize,
+      new Vector2(-size.x / 2, -size.y / 2 + line * font.lineHeight),
+      new Vector2(0, font.fontHeight),
     );
   }
 

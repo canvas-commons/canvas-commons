@@ -40,6 +40,7 @@ import {Shape, ShapeProps} from './Shape';
 export interface SVGShape {
   id: string;
   shape: Node;
+  children?: SVGShape[];
 }
 
 /**
@@ -124,8 +125,12 @@ export class SVG extends Shape {
    * @param id - An id to query.
    */
   public getChildrenById(id: string) {
-    return this.document()
-      .nodes.filter(node => node.id === id)
+    const drawn = (shapes: SVGShape[]): SVGShape[] =>
+      shapes.flatMap(shape =>
+        shape.children ? drawn(shape.children) : [shape],
+      );
+    return drawn(this.document().nodes)
+      .filter(node => node.id === id)
       .map(({shape}) => shape);
   }
 
@@ -179,12 +184,14 @@ export class SVG extends Shape {
    * @param data - `SVGShapeData` to convert.
    */
   protected buildShape({id, type, props, children}: SVGShapeData): SVGShape {
+    const built = children?.map(ch => this.buildShape(ch));
     return {
       id,
       shape: new type({
-        children: children?.map(ch => this.buildShape(ch).shape),
+        children: built?.map(ch => ch.shape),
         ...this.processElementStyle(props),
       }),
+      children: built,
     };
   }
 
@@ -236,7 +243,7 @@ export class SVG extends Shape {
 
     const fromChildren = from.children();
     const toChildren = to.children();
-    for (let i = 0; i < fromChildren.length; i++) {
+    for (let i = 0; i < Math.min(fromChildren.length, toChildren.length); i++) {
       yield* this.generateTransformer(
         fromChildren[i],
         toChildren[i],
@@ -690,6 +697,71 @@ export class SVG extends Shape {
   }
 
   /**
+   * Extract the shapes of a nested `<svg>`, each wrapped in a clip of the
+   * viewport under the shape's own id.
+   */
+  private static *extractViewportNodes(
+    element: SVGSVGElement,
+    svgRoot: Element,
+    transformMatrix: DOMMatrix,
+    style: ShapeProps,
+  ): Generator<SVGShapeData> {
+    const vb = element.hasAttribute('viewBox') ? element.viewBox.baseVal : null;
+    const width = SVG.parseNumberAttribute(element, 'width') || vb?.width || 0;
+    const height =
+      SVG.parseNumberAttribute(element, 'height') || vb?.height || 0;
+
+    let viewport = new DOMMatrix();
+    if (vb) {
+      viewport = viewport
+        .scale(
+          vb.width > 0 ? width / vb.width : 1,
+          vb.height > 0 ? height / vb.height : 1,
+        )
+        .translate(-vb.x, -vb.y);
+    }
+
+    const overflow = SVG.getPresentationProperty(element, 'overflow');
+    const clips =
+      element.hasAttribute('width') &&
+      element.hasAttribute('height') &&
+      width > 0 &&
+      height > 0 &&
+      overflow !== 'visible' &&
+      overflow !== 'auto';
+    if (!clips) {
+      yield* SVG.extractGroupNodes(
+        element,
+        svgRoot,
+        transformMatrix.multiply(viewport),
+        style,
+      );
+      return;
+    }
+
+    const clip = {
+      width,
+      height,
+      clip: true,
+      fill: null,
+      stroke: null,
+      layout: false,
+      ...SVG.getMatrixTransformation(
+        transformMatrix.translate(width / 2, height / 2),
+      ),
+    };
+    const shapes = SVG.extractGroupNodes(
+      element,
+      svgRoot,
+      new DOMMatrix().translate(-width / 2, -height / 2).multiply(viewport),
+      style,
+    );
+    for (const shape of shapes) {
+      yield {id: shape.id, type: Rect, props: clip, children: [shape]};
+    }
+  }
+
+  /**
    * Parse a number from an SVG element attribute.
    * @param element - SVG element whose attribute will be parsed.
    * @param name - The name of the attribute to parse.
@@ -725,22 +797,7 @@ export class SVG extends Shape {
     if (child.tagName === 'g') {
       yield* SVG.extractGroupNodes(child, svgRoot, transformMatrix, style);
     } else if (child.tagName === 'svg' && child instanceof SVGSVGElement) {
-      let nestedTransform = transformMatrix;
-
-      if (child.hasAttribute('viewBox')) {
-        const vb = child.viewBox.baseVal;
-        const width = SVG.parseNumberAttribute(child, 'width') || vb.width;
-        const height = SVG.parseNumberAttribute(child, 'height') || vb.height;
-
-        const scaleX = vb.width > 0 ? width / vb.width : 1;
-        const scaleY = vb.height > 0 ? height / vb.height : 1;
-
-        nestedTransform = nestedTransform
-          .scale(scaleX, scaleY)
-          .translate(-vb.x, -vb.y);
-      }
-
-      yield* SVG.extractGroupNodes(child, svgRoot, nestedTransform, style);
+      yield* SVG.extractViewportNodes(child, svgRoot, transformMatrix, style);
     } else if (child.tagName === 'use') {
       const hrefElement = svgRoot.querySelector(
         (child as SVGUseElement).href.baseVal,

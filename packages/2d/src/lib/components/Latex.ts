@@ -367,7 +367,7 @@ const PoseProps = new Set([
 
 function glyphLook({props, children}: SVGShapeData): string {
   const look = Object.entries(props).filter(([key]) => !PoseProps.has(key));
-  return JSON.stringify({look, children: children?.length ?? 0});
+  return JSON.stringify({look, children: children ?? []});
 }
 
 function sameGlyphs(a: readonly LatexGlyph[], b: readonly LatexGlyph[]) {

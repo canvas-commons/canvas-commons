@@ -1,4 +1,7 @@
 {
   "extends": "@canvas-commons/2d/tsconfig.project.json",
+  "compilerOptions": {
+    "types": []
+  },
   "include": ["src"]
 }

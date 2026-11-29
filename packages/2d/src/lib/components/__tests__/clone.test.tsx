@@ -1,7 +1,10 @@
-import {Vector2, createSignal, range} from '@canvas-commons/core';
+import {Vector2, createRef, createSignal, range} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
+import {useScene2D} from '../../scenes';
 import {Circle} from '../Circle';
+import {Layout} from '../Layout';
 import {Node} from '../Node';
+import {Rect} from '../Rect';
 import {mockScene2D} from './mockScene2D';
 
 describe('clone', () => {
@@ -66,6 +69,26 @@ describe('clone', () => {
     expect(clone.lineWidth()).toBe(8);
     expect(clone.startAngle()).toBe(45);
     expect(clone.startArrow()).toBe(false);
+  });
+
+  it('Snapshot clone keeps a content size automatic', () => {
+    const view = useScene2D().getView();
+    const stretched = createRef<Rect>();
+    const template = (
+      <Layout layout direction="column" width={300}>
+        <Rect width={100} height={50} />
+        <Rect ref={stretched} height={20} />
+      </Layout>
+    ) as Layout;
+    view.add(template);
+
+    const clone = template.snapshotClone();
+    const stretchedClone = stretched().snapshotClone();
+    view.add([clone, stretchedClone]);
+    clone.childAs<Rect>(0)?.height(80);
+
+    expect(clone.size()).toEqual(new Vector2(300, 100));
+    expect(stretchedClone.width()).toBe(300);
   });
 
   it('Clone compound signal', () => {

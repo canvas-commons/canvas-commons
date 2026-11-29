@@ -89,7 +89,7 @@ import {
   offsetBy,
   turnDelta,
 } from './layoutMotion';
-import {Node, NodeProps} from './Node';
+import {Node, NodeProps, NodeState} from './Node';
 import type {LayoutSettler, SettledBox} from './settledLayout';
 import {LayoutSettlers, SettledBoxes} from './settledLayout';
 import {ComponentChildren} from './types';
@@ -653,10 +653,30 @@ export class Layout extends Node {
    */
   @computed()
   protected desiredSize(): SerializedVector2<DesiredLength> {
-    return {
-      x: this.width.context.getter(),
-      y: this.height.context.getter(),
-    };
+    return this.declaredSize();
+  }
+
+  public override getState(): NodeState {
+    return {...super.getState(), size: this.declaredSize()};
+  }
+
+  /** Copy this node with the size it is drawn at, keeping an automatic or percent root size. */
+  public override snapshotClone(customProps: NodeState = {}): this {
+    const size = this.size();
+    const declared = this.declaredSize();
+    return super.snapshotClone({
+      size: this.isLayoutRoot()
+        ? {
+            x: typeof declared.x === 'number' ? size.x : declared.x,
+            y: typeof declared.y === 'number' ? size.y : declared.y,
+          }
+        : size,
+      ...customProps,
+    });
+  }
+
+  private declaredSize(): SerializedVector2<DesiredLength> {
+    return {x: this.width.context.getter(), y: this.height.context.getter()};
   }
 
   @threadable()

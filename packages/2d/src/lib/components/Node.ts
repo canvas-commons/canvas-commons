@@ -1386,13 +1386,13 @@ export class Node implements Promisable<Node> {
    * @param customProps - Properties to override.
    */
   public snapshotClone(customProps: NodeState = {}): this {
-    const props = {
-      ...this.getState(),
-      ...customProps,
-    };
+    return this.snapshotCopy(customProps);
+  }
 
+  private snapshotCopy(customProps: NodeState): this {
+    const props = {...this.getState(), ...customProps};
     if (this.children().length > 0) {
-      props.children ??= this.children().map(child => child.snapshotClone());
+      props.children ??= this.children().map(child => child.snapshotCopy({}));
     }
 
     return this.instantiate(props);

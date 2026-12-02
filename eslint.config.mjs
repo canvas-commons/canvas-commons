@@ -2,7 +2,55 @@ import js from '@eslint/js';
 import tsdoc from 'eslint-plugin-tsdoc';
 import {defineConfig} from 'eslint/config';
 import globals from 'globals';
+import fs from 'node:fs';
+import path from 'node:path';
 import tseslint from 'typescript-eslint';
+
+const barrels = new Map();
+
+function isBarrel(modulePath) {
+  let result = barrels.get(modulePath);
+  if (result === undefined) {
+    result =
+      !fs.existsSync(`${modulePath}.ts`) &&
+      fs.existsSync(path.join(modulePath, 'index.ts'));
+    barrels.set(modulePath, result);
+  }
+  return result;
+}
+
+const local = {
+  rules: {
+    'no-barrel-import': {
+      meta: {
+        type: 'problem',
+        schema: [],
+        messages: {
+          barrel:
+            "Import from the file that declares the name. '{{source}}' is a barrel, and a barrel import inside its own package makes an import cycle.",
+        },
+      },
+      create(context) {
+        const directory = path.dirname(context.filename);
+        return {
+          ImportDeclaration(node) {
+            const source = node.source.value;
+            if (
+              source.startsWith('.') &&
+              isBarrel(path.resolve(directory, source))
+            ) {
+              context.report({
+                node: node.source,
+                messageId: 'barrel',
+                data: {source},
+              });
+            }
+          },
+        };
+      },
+    },
+  },
+};
 
 export default defineConfig(
   {
@@ -107,6 +155,15 @@ export default defineConfig(
           prefix: ['T'],
         },
       ],
+    },
+  },
+  {
+    files: ['packages/core/src/**/*.ts'],
+    ignores: ['**/index.ts'],
+    plugins: {local},
+    rules: {
+      'local/no-barrel-import': 'error',
+      '@typescript-eslint/consistent-type-imports': 'error',
     },
   },
 );

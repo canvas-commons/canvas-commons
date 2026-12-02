@@ -1784,10 +1784,9 @@ export class Layout extends Node {
   }
 
   /**
-   * Remove this node from its parent. With a `duration` and a `Layout`
-   * parent, the call returns a `ThreadGenerator` that scales the node
-   * out as its slot collapses; without one (or with a non-Layout
-   * parent), it behaves like {@link Node.remove} and returns `this`.
+   * Remove this node from its parent. With a `duration`, the call returns a
+   * `ThreadGenerator` that scales the node out as its slot collapses; without
+   * one (or outside a view), it behaves like {@link Node.remove}.
    */
   public override remove(): this;
   public override remove(
@@ -1803,9 +1802,9 @@ export class Layout extends Node {
     if (duration === undefined) {
       return super.remove();
     }
-    const parent = this.parent();
-    if (parent instanceof Layout) {
-      return parent.animateRemove(this, duration, timing, animate);
+    const layout = this.parentTransform();
+    if (layout) {
+      return layout.animateRemove(this, duration, timing, animate);
     }
     super.remove();
     return (function* (): ThreadGenerator {})();

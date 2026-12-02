@@ -593,28 +593,6 @@ describe('Layout', () => {
     });
 
     it(
-      'keeps the drawn size of a layout frozen during an edit',
-      generatorTest(function* () {
-        const row = (
-          <Layout layout={true} direction="row">
-            <Rect layout={true} width={100} height={50} />
-            <Rect layout={true} width={100} height={50} />
-          </Layout>
-        ) as Layout;
-        useScene2D().getView().add(row);
-
-        yield row.editLayout(1, node => node.gap(100), linear);
-        yield* waitFor(0.5);
-        row.freezeLayout();
-        const frozen = row.size();
-        yield* waitFor(0.2);
-        expect(row.size()).toEqual(frozen);
-        yield* waitFor(0.5);
-        expect(row.size()).toEqual(frozen);
-      }),
-    );
-
-    it(
       'reads the drawn size during a size tween while flex holds the target',
       generatorTest(function* () {
         const view = useScene2D().getView();

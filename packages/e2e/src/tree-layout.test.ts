@@ -514,3 +514,212 @@ describe('size-tweens', () => {
     });
   });
 });
+
+describe('layout-crossings', () => {
+  const SCENE = 'layout-crossings';
+  const HALFWAY = 30;
+  const isRed = (p: Pixel) => p.r > 200 && p.g < 40 && p.b < 40;
+  const isBlue = (p: Pixel) => p.r < 40 && p.g < 40 && p.b > 200;
+  const isGreen = (p: Pixel) => p.r < 40 && p.g > 130 && p.b < 40;
+  const isTeal = (p: Pixel) => p.r < 40 && p.g > 130 && p.b > 130;
+  const isPurple = (p: Pixel) => p.r > 150 && p.g < 40 && p.b > 150;
+  const isOrange = (p: Pixel) =>
+    p.r > 200 && p.g > 100 && p.g < 170 && p.b < 40;
+  const isYellow = (p: Pixel) => p.r > 200 && p.g > 180 && p.b < 40;
+  const isGray = (p: Pixel) => p.r === p.g && p.g === p.b && p.r < 200;
+  const isInk = (p: Pixel) => p.r < 60 && p.g < 60 && p.b < 60;
+  const at = (image: PNG, x: number, y: number) =>
+    pixelAt(image, CENTER_X + x, CENTER_Y + y);
+  const span = (image: PNG, y: number, matches: (p: Pixel) => boolean) =>
+    runLength(image, CENTER_Y + y, matches);
+  let page: Page;
+  let first: PNG;
+  let halfway: PNG;
+  let retargeting: PNG;
+  let last: PNG;
+
+  beforeAll(async () => {
+    page = await openScene(SCENE);
+    first = readPng(await renderFrame(page, SCENE, 0, 1));
+    halfway = readPng(await renderFrame(page, SCENE, HALFWAY, 1));
+    retargeting = readPng(await renderFrame(page, SCENE, 78, 1));
+    last = readPng(await renderFrame(page, SCENE, -1, 1));
+  });
+
+  afterAll(async () => {
+    await page?.close();
+  });
+
+  describe('a newer tween of the same property', () => {
+    test('control: the box is drawn', () => {
+      expect(isRed(at(retargeting, -600 + 85, -420))).toBe(true);
+    });
+
+    test('starts where the box is drawn, with no bump', () => {
+      expect(isRed(at(retargeting, -600 + 110, -420))).toBe(false);
+    });
+  });
+
+  describe('a width tween during an editLayout of its parent', () => {
+    test('control: the sibling ends in its slot', () => {
+      expect(isBlue(at(last, -600 + 170, -300))).toBe(true);
+    });
+
+    test('the sibling is halfway there at half the duration', () => {
+      expect(isBlue(at(halfway, -600 + 60, -300))).toBe(true);
+      expect(isBlue(at(halfway, -600 + 170, -300))).toBe(false);
+    });
+  });
+
+  describe('a width tween during transitionTo', () => {
+    test('control: the node ends in the new parent at its width', () => {
+      expect(isGreen(at(last, -200, -180))).toBe(true);
+      expect(span(last, -180, isGreen)).toBeGreaterThanOrEqual(157);
+      expect(span(last, -180, isGreen)).toBeLessThanOrEqual(163);
+    });
+
+    test('the node is half as wide at half the duration', () => {
+      expect(span(halfway, -180, isGreen)).toBeGreaterThanOrEqual(98);
+      expect(span(halfway, -180, isGreen)).toBeLessThanOrEqual(122);
+    });
+  });
+
+  describe('a width tween during an animated insert and remove', () => {
+    // Above the scaled entering and leaving children.
+    const rows = [-60 - 25, 60 - 25];
+
+    test('control: the widened children end at their width', () => {
+      for (const y of rows) {
+        expect(span(last, y, isTeal)).toBeGreaterThanOrEqual(197);
+        expect(span(last, y, isTeal)).toBeLessThanOrEqual(203);
+      }
+      const removeRow = crop(
+        last,
+        around(CENTER_X - 500, CENTER_Y + 60, 400, 2),
+      );
+      expect(runLength(removeRow, 0, isGray)).toBe(0);
+    });
+
+    test('the widened children are halfway there at half the duration', () => {
+      for (const y of rows) {
+        expect(span(halfway, y, isTeal)).toBeGreaterThanOrEqual(140);
+        expect(span(halfway, y, isTeal)).toBeLessThanOrEqual(160);
+      }
+    });
+  });
+
+  describe('a snapshot clone taken during a width tween', () => {
+    test('control: the original ends at its width', () => {
+      expect(isPurple(at(last, -600 + 145, 180))).toBe(true);
+    });
+
+    test('the clone keeps the width it was drawn at', () => {
+      expect(isPurple(at(last, 200 + 95, 180))).toBe(true);
+      expect(isPurple(at(last, 200 + 105, 180))).toBe(false);
+    });
+  });
+
+  describe('a padding tween of a parent of Latex, Img and Code', () => {
+    test('control: the children are drawn', () => {
+      const card = crop(last, around(CENTER_X - 600, CENTER_Y + 300, 400, 140));
+      expect(countForeground(card, WHITE)).toBeGreaterThan(0);
+      let ink = 0;
+      for (let y = 0; y < card.height; y++) {
+        ink += runLength(card, y, isInk);
+      }
+      expect(ink).toBeGreaterThan(1000);
+    });
+
+    test('the parent grows by its padding over the tween', () => {
+      const start = span(first, 300, isOrange);
+      expect(span(halfway, 300, isOrange) - start).toBeGreaterThanOrEqual(25);
+      expect(span(halfway, 300, isOrange) - start).toBeLessThanOrEqual(35);
+      expect(span(last, 300, isOrange) - start).toBeGreaterThanOrEqual(57);
+      expect(span(last, 300, isOrange) - start).toBeLessThanOrEqual(63);
+    });
+  });
+
+  describe('a size tween of a child with layout={false}', () => {
+    test('control: the child ends at its size', () => {
+      expect(span(last, 420, isYellow)).toBeGreaterThanOrEqual(117);
+      expect(span(last, 420, isYellow)).toBeLessThanOrEqual(123);
+    });
+
+    test('the siblings do not move', () => {
+      expect(isGray(at(halfway, -550, 420))).toBe(true);
+      expect(isGray(at(last, -550, 420))).toBe(true);
+    });
+  });
+
+  describe('a snapshot clone of a locked node', () => {
+    test('control: the locked node keeps its own width', () => {
+      expect(isGray(at(last, 400 - 110, -300))).toBe(true);
+      expect(isGray(at(last, 400, -300))).toBe(false);
+    });
+
+    test('the clone grows in its own layout', () => {
+      expect(isBlue(at(last, 400 + 240, -180))).toBe(true);
+    });
+  });
+
+  describe('a width tween during a size tween', () => {
+    const column = (image: PNG, x: number) => {
+      let count = 0;
+      for (let y = 0; y < image.height; y++) {
+        if (isGreen(pixelAt(image, CENTER_X + x, y))) count++;
+      }
+      return count;
+    };
+
+    test('the width ends at the newer tween', () => {
+      for (const image of [retargeting, last]) {
+        expect(span(image, 380, isGreen)).toBeGreaterThanOrEqual(77);
+        expect(span(image, 380, isGreen)).toBeLessThanOrEqual(83);
+      }
+    });
+
+    test('the height keeps its own tween', () => {
+      // 1.3 s into the 2 s tween from 100 to 300.
+      expect(column(retargeting, 500)).toBeGreaterThanOrEqual(222);
+      expect(column(retargeting, 500)).toBeLessThanOrEqual(238);
+      expect(column(last, 500)).toBeGreaterThanOrEqual(297);
+      expect(column(last, 500)).toBeLessThanOrEqual(303);
+    });
+  });
+
+  describe('a transitionTo during an animated remove', () => {
+    test('control: the old row centers its other child', () => {
+      expect(isGray(at(last, 600, 60))).toBe(true);
+    });
+
+    test('the node ends in its new parent at full size', () => {
+      for (const x of [600 + 35 - 27, 600 + 35, 600 + 35 + 27]) {
+        expect(isPurple(at(last, x, 180))).toBe(true);
+      }
+    });
+  });
+
+  describe('a transitionTo out of a skewed parent', () => {
+    const top = -420 - 25;
+    const bottom = -420 + 25;
+    // Scan right of center, away from the red box on the same rows.
+    const leftEdge = (image: PNG, y: number) => {
+      for (let x = CENTER_X; x < image.width; x++) {
+        if (isTeal(pixelAt(image, x, CENTER_Y + y))) return x - CENTER_X;
+      }
+      return -1;
+    };
+
+    test('control: the node ends upright at its place', () => {
+      expect(leftEdge(last, top + 3)).toBe(leftEdge(last, bottom - 3));
+      expect(isTeal(at(last, 700, -420))).toBe(true);
+    });
+
+    test('the node keeps the shear of its parent on the first frame', () => {
+      const lean = leftEdge(first, bottom - 3) - leftEdge(first, top + 3);
+      expect(leftEdge(first, top + 3)).toBeGreaterThan(0);
+      expect(lean).toBeGreaterThanOrEqual(22);
+      expect(lean).toBeLessThanOrEqual(30);
+    });
+  });
+});

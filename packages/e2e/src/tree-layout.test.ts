@@ -409,3 +409,108 @@ describe('layout-reparent', () => {
     });
   });
 });
+
+describe('size-tweens', () => {
+  const SCENE = 'size-tweens';
+  const HALFWAY = 30;
+  const isRed = (p: Pixel) => p.r > 200 && p.g < 40 && p.b < 40;
+  const isBlue = (p: Pixel) => p.r < 40 && p.g < 40 && p.b > 200;
+  const isGreen = (p: Pixel) => p.r < 40 && p.g > 130 && p.b < 40;
+  const isTeal = (p: Pixel) => p.r < 40 && p.g > 130 && p.b > 130;
+  const isOrange = (p: Pixel) =>
+    p.r > 200 && p.g > 100 && p.g < 170 && p.b < 40;
+  const isGray = (p: Pixel) => p.r === p.g && p.g === p.b && p.r < 200;
+  const at = (image: PNG, x: number, y: number) =>
+    pixelAt(image, CENTER_X + x, CENTER_Y + y);
+  let page: Page;
+  let halfway: PNG;
+  let last: PNG;
+
+  beforeAll(async () => {
+    page = await openScene(SCENE);
+    halfway = readPng(await renderFrame(page, SCENE, HALFWAY, 1));
+    last = readPng(await renderFrame(page, SCENE, -1, 1));
+  });
+
+  afterAll(async () => {
+    await page?.close();
+  });
+
+  describe('size and padding tweened together', () => {
+    test('control: the box is drawn at half the duration', () => {
+      expect(isRed(at(halfway, -700, -250))).toBe(true);
+    });
+
+    test('the box is half its size at half the duration', () => {
+      expect(isRed(at(halfway, -700 + 40, -250 + 90))).toBe(true);
+      expect(isRed(at(halfway, -700 + 70, -250))).toBe(false);
+      expect(isRed(at(halfway, -700, -250 + 120))).toBe(false);
+    });
+
+    test('the box ends at size zero', () => {
+      expect(isRed(at(last, -700, -250))).toBe(false);
+    });
+  });
+
+  describe('size tween of a growing child', () => {
+    test('control: the child is drawn at the start of its row', () => {
+      expect(isGreen(at(halfway, -280, -350))).toBe(true);
+    });
+
+    test('the child keeps the width flex gives it', () => {
+      expect(isGreen(at(halfway, 80, -350))).toBe(true);
+    });
+  });
+
+  describe('cancelled size tween of a growing child', () => {
+    test('control: the child is drawn at the start of its row', () => {
+      expect(isTeal(at(last, -280, -200))).toBe(true);
+    });
+
+    test('the child grows again after the cancel', () => {
+      expect(isTeal(at(last, 80, -200))).toBe(true);
+    });
+  });
+
+  describe('width tween of the middle child of a row', () => {
+    test('control: the last sibling ends after the wider child', () => {
+      expect(isGray(at(last, 160, 100))).toBe(true);
+    });
+
+    test('the middle child is halfway there at half the duration', () => {
+      expect(isBlue(at(halfway, -10, 100))).toBe(true);
+      expect(isBlue(at(halfway, 10, 100))).toBe(false);
+    });
+
+    test('the last sibling is halfway there at half the duration', () => {
+      expect(isGray(at(halfway, 70, 100))).toBe(true);
+      expect(isGray(at(halfway, 160, 100))).toBe(false);
+    });
+  });
+
+  describe('size tween of the child of a parent sized by its content', () => {
+    test('control: the parent ends around the larger child', () => {
+      expect(isOrange(at(last, 600 + 115, -250))).toBe(true);
+      expect(isBlue(at(last, 600 + 95, -250))).toBe(true);
+    });
+
+    test('the parent follows the child at half the duration', () => {
+      expect(isOrange(at(halfway, 600 + 85, -250))).toBe(true);
+      expect(isOrange(at(halfway, 600 + 105, -250))).toBe(false);
+    });
+  });
+
+  describe('width tween of a box placed by its own corner', () => {
+    const isPurple = (p: Pixel) => p.r > 150 && p.g < 40 && p.b > 150;
+
+    test('control: the box ends at its full width', () => {
+      expect(isPurple(at(last, -110, 388))).toBe(true);
+    });
+
+    test('the box keeps its corner and is half as wide at half the duration', () => {
+      expect(isPurple(at(halfway, -890, 388))).toBe(true);
+      expect(isPurple(at(halfway, -510, 388))).toBe(true);
+      expect(isPurple(at(halfway, -490, 388))).toBe(false);
+    });
+  });
+});

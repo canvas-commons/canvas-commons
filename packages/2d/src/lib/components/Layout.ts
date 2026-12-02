@@ -10,10 +10,10 @@ import {
   Signal,
   SignalValue,
   SimpleSignal,
-  Spacing,
   SpacingSignal,
   ThreadGenerator,
   TimingFunction,
+  TweenerResult,
   Vector2,
   Vector2Signal,
   all,
@@ -24,8 +24,6 @@ import {
   modify,
   originToOffset,
   threadable,
-  tween,
-  unwrap,
   useLogger,
 } from '@canvas-commons/core';
 import {
@@ -85,6 +83,7 @@ import {
   FlexPlacement,
   LayoutPin,
   NoDelta,
+  alongAxis,
   boxDelta,
   offsetBy,
   turnDelta,
@@ -570,37 +569,17 @@ export class Layout extends Node {
     this.width.context.setter(value);
   }
 
-  @threadable()
-  protected *tweenWidth(
+  protected tweenWidth(
     value: SignalValue<Length>,
     time: number,
     timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Length>,
-  ): ThreadGenerator {
-    const width = this.desiredSize().x;
-    const lock = typeof width !== 'number' || typeof value !== 'number';
-    let from: number;
-    if (lock) {
-      from = this.layoutSize().x;
-    } else {
-      from = width;
-    }
-
-    let to: number;
-    if (lock) {
-      this.size.x(value);
-      to = this.layoutSize().x;
-    } else {
-      to = value;
-    }
-
-    this.size.x(from);
-    lock && this.lockLayout();
-    yield* tween(time, value =>
-      this.size.x(interpolationFunction(from, to, timingFunction(value))),
+  ): ThreadGenerator<TweenerResult> {
+    return this.tweenProperty(
+      [this.size.x],
+      () => this.size.x(value),
+      time,
+      timingFunction,
     );
-    this.size.x(value);
-    lock && this.releaseLayout();
   }
 
   protected getHeight(): number {
@@ -610,38 +589,17 @@ export class Layout extends Node {
     this.height.context.setter(value);
   }
 
-  @threadable()
-  protected *tweenHeight(
+  protected tweenHeight(
     value: SignalValue<Length>,
     time: number,
     timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Length>,
-  ): ThreadGenerator {
-    const height = this.desiredSize().y;
-    const lock = typeof height !== 'number' || typeof value !== 'number';
-
-    let from: number;
-    if (lock) {
-      from = this.layoutSize().y;
-    } else {
-      from = height;
-    }
-
-    let to: number;
-    if (lock) {
-      this.size.y(value);
-      to = this.layoutSize().y;
-    } else {
-      to = value;
-    }
-
-    this.size.y(from);
-    lock && this.lockLayout();
-    yield* tween(time, value =>
-      this.size.y(interpolationFunction(from, to, timingFunction(value))),
+  ): ThreadGenerator<TweenerResult> {
+    return this.tweenProperty(
+      [this.size.y],
+      () => this.size.y(value),
+      time,
+      timingFunction,
     );
-    this.size.y(value);
-    lock && this.releaseLayout();
   }
 
   /**
@@ -679,90 +637,58 @@ export class Layout extends Node {
     return {x: this.width.context.getter(), y: this.height.context.getter()};
   }
 
-  @threadable()
-  protected *tweenSize(
+  protected tweenSize(
     value: SignalValue<SerializedVector2<Length>>,
     time: number,
     timingFunction: TimingFunction,
     interpolationFunction: InterpolationFunction<Vector2>,
-  ): ThreadGenerator {
-    const size = this.desiredSize();
-    let from: Vector2;
-    if (typeof size.x !== 'number' || typeof size.y !== 'number') {
-      from = this.layoutSize();
-    } else {
-      from = new Vector2(<Vector2>size);
-    }
-
-    let to: Vector2;
-    if (
-      typeof value === 'object' &&
-      typeof value.x === 'number' &&
-      typeof value.y === 'number'
-    ) {
-      to = new Vector2(<Vector2>value);
-    } else {
-      this.size(value);
-      to = this.layoutSize();
-    }
-
-    this.size(from);
-    this.lockLayout();
-    yield* tween(time, value =>
-      this.size(interpolationFunction(from, to, timingFunction(value))),
+  ): ThreadGenerator<TweenerResult> {
+    return this.tweenProperty(
+      [this.size.x, this.size.y],
+      () => this.size(value),
+      time,
+      timingFunction,
+      interpolationFunction,
     );
-    this.releaseLayout();
-    this.size(value);
   }
 
-  @threadable()
-  protected *tweenPadding(
+  protected tweenPadding(
     value: SignalValue<PossibleSpacing>,
     time: number,
     timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Spacing>,
-  ): ThreadGenerator {
-    const from = this.padding();
-    this.lockLayout();
-    yield* tween(time, t => {
-      const target = this.padding.context.parse(unwrap(value));
-      this.padding(interpolationFunction(from, target, timingFunction(t)));
-    });
-    this.releaseLayout();
+  ): ThreadGenerator<TweenerResult> {
+    return this.tweenProperty(
+      [this.padding],
+      () => this.padding(value),
+      time,
+      timingFunction,
+    );
   }
 
-  @threadable()
-  protected *tweenMargin(
+  protected tweenMargin(
     value: SignalValue<PossibleSpacing>,
     time: number,
     timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Spacing>,
-  ): ThreadGenerator {
-    const from = this.margin();
-    this.lockLayout();
-    yield* tween(time, t => {
-      const target = this.margin.context.parse(unwrap(value));
-      this.margin(interpolationFunction(from, target, timingFunction(t)));
-    });
-    this.releaseLayout();
+  ): ThreadGenerator<TweenerResult> {
+    return this.tweenProperty(
+      [this.margin],
+      () => this.margin(value),
+      time,
+      timingFunction,
+    );
   }
 
-  @threadable()
-  protected *tweenGap(
+  protected tweenGap(
     value: SignalValue<PossibleVector2<Length>>,
     time: number,
     timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Vector2>,
-  ): ThreadGenerator {
-    const from = this.gap();
-    this.lockLayout();
-    yield* tween(time, t => {
-      const target = this.gap.context.parse(unwrap(value));
-      this.gap(
-        interpolationFunction(from, target as Vector2, timingFunction(t)),
-      );
-    });
-    this.releaseLayout();
+  ): ThreadGenerator<TweenerResult> {
+    return this.tweenProperty(
+      [this.gap],
+      () => this.gap(value),
+      time,
+      timingFunction,
+    );
   }
 
   /**
@@ -941,6 +867,8 @@ export class Layout extends Node {
   declare public readonly clip: SimpleSignal<boolean, this>;
 
   declare public yogaNode: YogaNode;
+  /** The progress of the tween that sets each layout property of this node. */
+  private readonly propertyTweens = new Map<object, SimpleSignal<number>>();
 
   @initial(0)
   @cloneable(false)
@@ -2028,6 +1956,69 @@ export class Layout extends Node {
       yield* motion.progress(1, duration, timing);
     } finally {
       motion.release();
+    }
+  }
+
+  /** Tween layout properties as one edit that takes over older tweens of them. */
+  @threadable()
+  private *tweenProperty(
+    properties: object[],
+    mutator: () => void,
+    duration: number,
+    timing: TimingFunction,
+    interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
+  ): ThreadGenerator<TweenerResult> {
+    const motion = this.offsetLayout(
+      this.motionScope(),
+      () => {
+        mutator();
+        this.takeOver(properties);
+      },
+      interpolation,
+    );
+    properties.forEach(property =>
+      this.propertyTweens.set(property, motion.progress),
+    );
+    try {
+      yield* motion.progress(1, duration, timing);
+    } finally {
+      motion.release();
+      for (const property of properties) {
+        if (this.propertyTweens.get(property) === motion.progress) {
+          this.propertyTweens.delete(property);
+        }
+      }
+    }
+    return 'applied';
+  }
+
+  /** End the motion of older tweens of `properties`; a `size` tween keeps the axis it still owns. */
+  private takeOver(properties: object[]) {
+    const {boxOffsets} = this.view();
+    const owners = new Set(
+      properties.flatMap(property => this.propertyTweens.get(property) ?? []),
+    );
+    for (const owner of owners) {
+      const kept = [...this.propertyTweens].find(
+        ([property, progress]) =>
+          progress === owner && !properties.includes(property),
+      )?.[0];
+      const axis =
+        kept === this.size.x ? 'x' : kept === this.size.y ? 'y' : null;
+      if (axis === null) {
+        boxOffsets.release(owner);
+        continue;
+      }
+      for (const node of boxOffsets.keys()) {
+        boxOffsets.set(
+          node,
+          boxOffsets
+            .entries(node)
+            .map(offset =>
+              offset.progress === owner ? alongAxis(offset, axis) : offset,
+            ),
+        );
+      }
     }
   }
 

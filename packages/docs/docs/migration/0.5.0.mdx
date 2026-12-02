@@ -52,3 +52,39 @@ yield* this.runFreezeThawTween(children, before, after, oldSize, newSize, 1);
 // 0.5.0
 yield* layout.editLayout(1, node => node.direction('column'));
 ```
+
+### Layout property tweens hold their target
+
+0.4.0: a `size`, `width`, `height`, `padding`, `margin` or `gap` tween writes a
+new value to the signal on each frame. 0.5.0: the tween works like `editLayout`.
+The signal holds the target from the first frame, and the node, its siblings and
+its parents are drawn from where they were to where flex puts them.
+
+- `size()`, `width()` and `height()` read the drawn size, as before.
+  `padding()`, `margin()` and `gap()` read the target.
+- `save()` during a tween keeps the target, not the drawn size.
+- A child with `grow` or `shrink` stays at the size flex gives it. In 0.4.0 a
+  `size` tween drew the tweened size and then jumped to the flex size.
+- A cancelled tween ends at the target, not where it stopped.
+- A tween that starts while another tween of the same property runs takes it
+  over: the node goes from where it is drawn to the new target. Tweens of
+  different properties add up.
+- `width`, `height`, `padding`, `margin` and `gap` tweens ignore an
+  interpolation function. A `size` tween uses it to blend the drawn offset.
+- A subclass that overrides the protected `tweenWidth`, `tweenHeight`,
+  `tweenPadding`, `tweenMargin` or `tweenGap` with an interpolation parameter no
+  longer compiles. Drop the parameter.
+- A `Txt` with a tweened width wraps at the target width from the first frame.
+
+To read the value drawn in the middle of a `padding` tween, tween a signal of
+your own and pass it to `padding`:
+
+{/* prettier-ignore */}
+```ts
+// 0.4.0
+const inset = rect().padding().left;
+// 0.5.0
+const inset = createSignal(0);
+rect().padding(() => inset());
+yield* inset(40, 1);
+```

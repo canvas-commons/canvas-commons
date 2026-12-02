@@ -58,6 +58,18 @@ export const NoDelta: BoxDelta = {
   shear: 0,
 };
 
+/** The part of `offset` along `axis`. */
+export function alongAxis<T extends BoxDelta>(offset: T, axis: 'x' | 'y'): T {
+  const flat = (value: Vector2) =>
+    axis === 'x' ? new Vector2(value.x, 0) : new Vector2(0, value.y);
+  return {
+    ...offset,
+    position: flat(offset.position),
+    size: flat(offset.size),
+    move: flat(offset.move),
+  };
+}
+
 /** Add what is left of each offset. An offset of zero is not read. */
 export function offsetBy(
   value: Vector2,

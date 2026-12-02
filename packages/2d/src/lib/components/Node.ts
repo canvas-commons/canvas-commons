@@ -1040,6 +1040,11 @@ export class Node implements Promisable<Node> {
     return null;
   }
 
+  /** The node whose space {@link motionBox} is in. @internal */
+  public motionParent(): Node | null {
+    return this.parent();
+  }
+
   /** The box of this node that a layout transition offsets. @internal */
   public motionBox(): BBox {
     return new BBox(
@@ -1077,7 +1082,12 @@ export class Node implements Promisable<Node> {
     const view = newParent.view();
     const opacity = this.parent()?.absoluteOpacity() ?? 1;
     const motion = view.offsetLayout(
-      [this, ...(this.parent()?.flexTree() ?? []), ...newParent.flexTree()],
+      [
+        this,
+        ...this.findAll(() => true),
+        ...(this.parent()?.flexTree() ?? []),
+        ...newParent.flexTree(),
+      ],
       () => newParent.insert(this, index),
       interpolation,
     );

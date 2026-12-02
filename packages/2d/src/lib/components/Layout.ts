@@ -300,6 +300,7 @@ interface FreeMotion {
 /** How a node is drawn before the mutation of a layout transition. */
 interface MotionStart {
   readonly parent: Node | null;
+  readonly motionParent: Node | null;
   readonly flex: boolean;
   readonly box: BBox;
   readonly parentToWorld: DOMMatrix | undefined;
@@ -1046,6 +1047,10 @@ export class Layout extends Node {
   /** The size `child` had when this layout froze, or `null` when flex sizes it. */
   private frozenChildSize(child: Layout): Vector2 | null {
     return this.view()?.pins.get(this)?.children?.get(child) ?? null;
+  }
+
+  public override motionParent(): Node | null {
+    return this.isLayoutRoot() ? this.parent() : this.parentTransform();
   }
 
   public override motionBox(): BBox {
@@ -2050,6 +2055,7 @@ export class Layout extends Node {
       const parent = node.parent();
       starts.set(node, {
         parent,
+        motionParent: node.motionParent(),
         flex: !node.isLayoutRoot(),
         box: node.motionBox(),
         parentToWorld: parent?.localToWorld(),
@@ -2063,7 +2069,11 @@ export class Layout extends Node {
     const free: Node[] = [];
     for (const [node, start] of starts) {
       const flex = !node.isLayoutRoot();
-      if (node.parent() !== start.parent || flex !== start.flex) {
+      if (
+        node.parent() !== start.parent ||
+        node.motionParent() !== start.motionParent ||
+        flex !== start.flex
+      ) {
         moved.push(node);
         continue;
       }

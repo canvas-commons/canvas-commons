@@ -1,5 +1,5 @@
 import {Img, Rect, SVG, makeScene2D} from '@canvas-commons/2d';
-import {waitFor} from '@canvas-commons/core';
+import {all, waitFor} from '@canvas-commons/core';
 
 const SIZE = 300;
 
@@ -21,6 +21,8 @@ const OVERFLOW = document(
 const PERCENT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 100" fill="currentColor"><svg x="25%" y="10%" width="50%" height="80%" viewBox="0 0 10 10" preserveAspectRatio="none"><rect x="-5" y="2" width="20" height="2"/><rect x="2" y="2" width="2" height="20"/></svg></svg>`;
 const ZERO = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="currentColor"><svg x="50" y="50" width="0" height="20"><rect width="100" height="100"/></svg></svg>`;
 const ASPECT = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="currentColor"><svg width="200" height="80" viewBox="0 0 10 10"><rect x="0" y="0" width="5" height="5"/><circle cx="5" cy="5" r="7"/></svg><svg y="100" width="200" height="80" viewBox="0 0 10 10" preserveAspectRatio="xMaxYMax slice"><circle cx="5" cy="5" r="4"/><rect x="0" y="0" width="5" height="5"/></svg></svg>`;
+const INSIDE = document('<rect id="r" x="10" y="10" width="30" height="30"/>');
+const OUTSIDE = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" fill="currentColor"><rect id="r" x="140" y="140" width="40" height="40"/></svg>`;
 
 export default makeScene2D(function* (view) {
   view.add(<Rect size={[1920, 1080]} fill="#ffffff" />);
@@ -61,10 +63,20 @@ export default makeScene2D(function* (view) {
   view.add(browser(ZERO, 800, -360));
   view.add(svg(ASPECT, -160, 0));
   view.add(browser(ASPECT, 160, 0));
+  const leaving = svg(INSIDE, -160, 360);
+  view.add(leaving);
+  view.add(browser(OUTSIDE, 160, 360));
+  const entering = svg(OUTSIDE, -800, 0);
+  view.add(entering);
+  view.add(browser(INSIDE, 800, 0));
 
   for (const shape of needle.getChildrenById('needle')) {
     shape.rotation(45);
   }
-  yield* tweened.svg(BAR, 1);
+  yield* all(
+    tweened.svg(BAR, 1),
+    leaving.svg(OUTSIDE, 1),
+    entering.svg(INSIDE, 1),
+  );
   yield* waitFor(0.5);
 });

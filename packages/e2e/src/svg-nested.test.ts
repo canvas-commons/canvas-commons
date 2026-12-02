@@ -17,6 +17,7 @@ const SIZE = 300;
 const VIEWPORT = SIZE / 2;
 const WHITE: Pixel = {r: 255, g: 255, b: 255, a: 255};
 const MAX_STRAY = 10;
+const DARK = 191;
 
 function region(x: number, y: number, size = SIZE): Region {
   return {
@@ -36,11 +37,13 @@ function matchesBrowser(image: PNG, y: number, x = 480) {
 
 describe('svg-nested', () => {
   let page: Page;
+  let first: PNG;
   let halfway: PNG;
   let last: PNG;
 
   beforeAll(async () => {
     page = await openScene(SCENE);
+    first = readPng(await renderFrame(page, SCENE, 0, 1));
     halfway = readPng(await renderFrame(page, SCENE, HALFWAY, 1));
     last = readPng(await renderFrame(page, SCENE, -1, 1));
   });
@@ -84,5 +87,24 @@ describe('svg-nested', () => {
 
   test('a viewBox keeps its aspect ratio as preserveAspectRatio says', () => {
     matchesBrowser(last, 0, 160);
+  });
+
+  describe.each([
+    ['out of', 160, 360],
+    ['into', 800, 0],
+  ])('a tween that moves a shape %s a nested viewport', (_, x, y) => {
+    test('keeps the shape whole mid-tween', () => {
+      const ink = (image: PNG) =>
+        countForeground(crop(image, region(-x, y)), WHITE, DARK);
+      const start = ink(first);
+      const end = ink(last);
+      expect(Math.min(start, end)).toBeGreaterThan(0);
+      expect(ink(halfway)).toBeGreaterThanOrEqual(Math.min(start, end));
+      expect(ink(halfway)).toBeLessThanOrEqual(Math.max(start, end));
+    });
+
+    test('ends on what the browser draws', () => {
+      matchesBrowser(last, y, x);
+    });
   });
 });

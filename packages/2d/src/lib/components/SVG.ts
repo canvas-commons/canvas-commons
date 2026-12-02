@@ -253,6 +253,49 @@ export class SVG extends Shape {
     }
   }
 
+  /** Tween a shape into its partner, opening a clip its partner lacks. */
+  private *generateShapeTransformer(
+    from: SVGShape,
+    to: SVGShape,
+    documentSize: Vector2,
+    duration: number,
+    timing: TimingFunction,
+  ): Generator<ThreadGenerator> {
+    if (!from.children || to.children) {
+      yield* this.generateTransformer(from.shape, to.shape, duration, timing);
+      return;
+    }
+
+    yield from.shape.position(Vector2.zero, duration, timing);
+    yield from.shape.scale(Vector2.one, duration, timing);
+    yield from.shape.rotation(0, duration, timing);
+    yield from.shape.skew(Vector2.zero, duration, timing);
+    if (from.shape instanceof Layout) {
+      yield from.shape.size(documentSize, duration, timing);
+    }
+    for (const child of from.children) {
+      yield* this.generateTransformer(child.shape, to.shape, duration, timing);
+    }
+  }
+
+  /** Wrap a shape in a clip of the whole document, in place. */
+  private static enterViewport(document: SVGDocument, shape: SVGShape) {
+    const clipped: SVGShape = {
+      id: shape.id,
+      shape: new Rect({
+        size: document.size,
+        clip: true,
+        fill: null,
+        stroke: null,
+        layout: false,
+        children: [shape.shape],
+      }),
+      children: [shape],
+    };
+    document.nodes[document.nodes.indexOf(shape)] = clipped;
+    return clipped;
+  }
+
   @threadable()
   protected *tweenSvg(
     value: SignalValue<string>,
@@ -283,6 +326,11 @@ export class SVG extends Shape {
       ...rest,
       shape: shape.clone(),
     }));
+    for (const item of diff.transformed) {
+      if (!item.from.current.children && item.to.current.children) {
+        item.from.current = SVG.enterViewport(currentSVG, item.from.current);
+      }
+    }
     this.wrapper.children(currentSVG.nodes.map(shape => shape.shape));
     for (const item of currentSVG.nodes) {
       item.shape.parent(this.wrapper);
@@ -298,9 +346,10 @@ export class SVG extends Shape {
 
     for (const item of diff.transformed) {
       transformator.push(
-        ...this.generateTransformer(
-          item.from.current.shape,
-          item.to.current.shape,
+        ...this.generateShapeTransformer(
+          item.from.current,
+          item.to.current,
+          newSVG.size,
           transformatorTime,
           timingFunction,
         ),

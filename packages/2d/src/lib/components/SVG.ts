@@ -8,15 +8,16 @@ import {
   SimpleSignal,
   ThreadGenerator,
   TimingFunction,
+  TweenerResult,
   Vector2,
   all,
   clampRemap,
+  createSignal,
   delay,
   easeInOutSine,
   isReactive,
   lazy,
   threadable,
-  tween,
   useLogger,
 } from '@canvas-commons/core';
 import {computed, signal} from '../decorators';
@@ -36,6 +37,10 @@ import {Shape, ShapeProps} from './Shape';
 
 // A reactive svg string makes a new document on every frame it changes.
 const MAX_DOCUMENTS = 256;
+// The parts of a morph's progress in which shapes change and fade.
+const MORPH_START = 0.2;
+const MORPH_END = 0.8;
+const FADE_OVERLAP = 0.15;
 
 /**
  * Represent SVG shape.
@@ -91,6 +96,13 @@ export interface SVGProps extends ShapeProps {
   morpher?: PathMorpher;
 }
 
+/** A morph in flight: the shapes it draws and the document size it left. */
+interface SVGMorph {
+  progress: SimpleSignal<number>;
+  shapes: SVGShape[];
+  from: Vector2;
+}
+
 /**
 A Node for drawing and animating SVG images.
 
@@ -119,15 +131,15 @@ export class SVG extends Shape {
 
   protected readonly morpher: PathMorpher;
 
-  private lastTweenTargetSrc: string | null = null;
-  private lastTweenTargetDocument: SVGDocument | null = null;
+  /** The morphs in flight; the last one is drawn. The svg is their target. */
+  private readonly morphs = createSignal<readonly SVGMorph[]>([]);
 
   public constructor(props: SVGProps) {
     const {morpher, ...rest} = props;
     super(rest);
     this.morpher = morpher ?? defaultMorpher();
     this.wrapper = new Node({});
-    this.wrapper.children(this.documentNodes);
+    this.wrapper.children(this.drawnNodes);
     this.wrapper.scale(this.wrapperScale);
     this.addOwned(this.wrapper);
   }
@@ -147,7 +159,7 @@ export class SVG extends Shape {
   }
 
   protected override desiredSize(): SerializedVector2<DesiredLength> {
-    const docSize = this.document().size;
+    const docSize = this.drawnDocumentSize();
     const scale = this.calculateWrapperScale(
       docSize,
       super.desiredSize() as SerializedVector2<number | null>,
@@ -248,6 +260,7 @@ export class SVG extends Shape {
     yield from.scale(to.scale(), duration, timing);
     yield from.rotation(to.rotation(), duration, timing);
     yield from.skew(to.skew(), duration, timing);
+    yield from.opacity(to.opacity(), duration, timing);
     if (
       from instanceof Path &&
       to instanceof Path &&
@@ -306,12 +319,16 @@ export class SVG extends Shape {
     }
   }
 
-  /** Wrap a shape in a clip of the whole document, in place. */
-  private static enterViewport(document: SVGDocument, shape: SVGShape) {
+  /** Wrap a shape of `shapes` in a clip of a document of `size`, in place. */
+  private static enterViewport(
+    shapes: SVGShape[],
+    size: Vector2,
+    shape: SVGShape,
+  ) {
     const clipped: SVGShape = {
       id: shape.id,
       shape: new Rect({
-        size: document.size,
+        size,
         clip: true,
         fill: null,
         stroke: null,
@@ -320,7 +337,7 @@ export class SVG extends Shape {
       }),
       children: [shape],
     };
-    document.nodes[document.nodes.indexOf(shape)] = clipped;
+    shapes[shapes.indexOf(shape)] = clipped;
     return clipped;
   }
 
@@ -329,130 +346,94 @@ export class SVG extends Shape {
     value: SignalValue<string>,
     time: number,
     timingFunction: TimingFunction,
-  ) {
-    const newValue = isReactive(value) ? value() : value;
-    let newSVG: SVGDocument;
-    try {
-      newSVG = this.parseSVG(newValue);
-    } catch (e) {
-      useLogger().warn(`Failed to parse SVG during tween: ${e}`);
-      newSVG = {size: new Vector2(0, 0), nodes: []};
-    }
-    const currentSVG = this.document();
-
-    if (currentSVG.nodes.length === 0 || newSVG.nodes.length === 0) {
-      this.svg.context.setter(newValue);
-      return;
+  ): ThreadGenerator<TweenerResult> {
+    const left = this.document();
+    const from = this.drawnDocumentSize();
+    const shapes = (this.drawnMorph()?.shapes ?? left.nodes).map(cloneShape);
+    this.svg.context.setter(isReactive(value) ? value() : value);
+    const target = this.document();
+    if (shapes.length === 0 || target.nodes.length === 0) {
+      for (const {shape} of shapes) shape.dispose();
+      return 'applied';
     }
 
-    const diff = getTransformDiff(currentSVG.nodes, newSVG.nodes);
-
-    this.lastTweenTargetSrc = newValue;
-    this.lastTweenTargetDocument = newSVG;
-
-    applyTransformDiff(currentSVG.nodes, diff, ({shape, ...rest}) => ({
-      ...rest,
-      shape: shape.clone(),
-    }));
+    const diff = getTransformDiff(shapes, target.nodes);
+    for (const item of diff.inserted) {
+      item.current = cloneShape(item.current);
+    }
+    applyTransformDiff(shapes, diff, cloneShape);
     for (const item of diff.transformed) {
       if (!item.from.current.children && item.to.current.children) {
-        item.from.current = SVG.enterViewport(currentSVG, item.from.current);
+        item.from.current = SVG.enterViewport(shapes, from, item.from.current);
       }
     }
-    this.wrapper.children(currentSVG.nodes.map(shape => shape.shape));
-    for (const item of currentSVG.nodes) {
-      item.shape.parent(this.wrapper);
-    }
 
-    const beginning = 0.2;
-    const ending = 0.8;
-    const overlap = 0.15;
-
-    const transformator: ThreadGenerator[] = [];
-    const transformatorTime = (ending - beginning) * time;
-    const transformatorDelay = beginning * time;
-
-    for (const item of diff.transformed) {
-      transformator.push(
-        ...this.generateShapeTransformer(
-          item.from.current,
-          item.to.current,
-          newSVG.size,
-          transformatorTime,
-          timingFunction,
-        ),
+    const progress = createSignal(0);
+    for (const {current} of diff.deleted) {
+      const opacity = current.shape.opacity();
+      current.shape.opacity(
+        () =>
+          opacity * clampRemap(0, MORPH_START + FADE_OVERLAP, 1, 0, progress()),
       );
     }
-
-    const autoWidth = this.width.isInitial();
-    const autoHeight = this.height.isInitial();
-    this.wrapper.scale(
-      this.calculateWrapperScale(currentSVG.size, this.getCurrentSize()),
-    );
-
-    const baseTween = tween(
-      time,
-      value => {
-        const progress = timingFunction(value);
-        const remapped = clampRemap(beginning, ending, 0, 1, progress);
-
-        const scale = this.wrapper.scale();
-        if (autoWidth) {
-          this.width(
-            easeInOutSine(remapped, currentSVG.size.x, newSVG.size.x) * scale.x,
-          );
-        }
-
-        if (autoHeight) {
-          this.height(
-            easeInOutSine(remapped, currentSVG.size.y, newSVG.size.y) * scale.y,
-          );
-        }
-
-        const deletedOpacity = clampRemap(
-          0,
-          beginning + overlap,
-          1,
-          0,
-          progress,
-        );
-        for (const {current} of diff.deleted) {
-          current.shape.opacity(deletedOpacity);
-        }
-
-        const insertedOpacity = clampRemap(ending - overlap, 1, 0, 1, progress);
-        for (const {current} of diff.inserted) {
-          current.shape.opacity(insertedOpacity);
-        }
-      },
-      () => {
-        this.wrapper.children(this.documentNodes);
-        if (autoWidth) this.width.reset();
-        if (autoHeight) this.height.reset();
-
-        for (const {current} of diff.deleted) current.shape.dispose();
-        for (const {from} of diff.transformed) {
-          from.current.shape.dispose();
-        }
-        this.wrapper.scale(this.wrapperScale);
-      },
-    );
-    yield* all(
-      this.wrapper.scale(
-        this.calculateWrapperScale(newSVG.size, this.getCurrentSize()),
-        time,
+    for (const {current} of diff.inserted) {
+      const opacity = current.shape.opacity();
+      current.shape.opacity(
+        () =>
+          opacity * clampRemap(MORPH_END - FADE_OVERLAP, 1, 0, 1, progress()),
+      );
+    }
+    const transformers = diff.transformed.flatMap(item => [
+      ...this.generateShapeTransformer(
+        item.from.current,
+        item.to.current,
+        target.size,
+        (MORPH_END - MORPH_START) * time,
         timingFunction,
       ),
-      baseTween,
-      delay(transformatorDelay, all(...transformator)),
-    );
+    ]);
+
+    const morph: SVGMorph = {progress, shapes, from};
+    this.morphs([...this.morphs(), morph]);
+    try {
+      yield* all(
+        progress(1, time, timingFunction),
+        delay(MORPH_START * time, all(...transformers)),
+      );
+    } finally {
+      this.morphs(this.morphs().filter(other => other !== morph));
+      for (const {shape} of shapes) shape.dispose();
+      if (left !== target) {
+        for (const {shape} of left.nodes) shape.dispose();
+      }
+      progress.context.dispose();
+    }
+    return 'applied';
   }
 
   @computed()
   protected wrapperScale(): Vector2 {
     return this.calculateWrapperScale(
-      this.document().size,
+      this.drawnDocumentSize(),
       this.getCurrentSize(),
+    );
+  }
+
+  @computed()
+  private drawnMorph(): SVGMorph | null {
+    return this.morphs().at(-1) ?? null;
+  }
+
+  /** The document size drawn: the target's, or a morph's way to it. */
+  @computed()
+  private drawnDocumentSize(): Vector2 {
+    const size = this.document().size;
+    const morph = this.drawnMorph();
+    if (!morph) return size;
+    const shift = clampRemap(MORPH_START, MORPH_END, 0, 1, morph.progress());
+    return new Vector2(
+      easeInOutSine(shift, morph.from.x, size.x),
+      easeInOutSine(shift, morph.from.y, size.y),
     );
   }
 
@@ -462,20 +443,13 @@ export class SVG extends Shape {
   @computed()
   protected document(): SVGDocument {
     try {
-      const src = this.svg();
-      if (this.lastTweenTargetDocument && src === this.lastTweenTargetSrc) {
-        return this.lastTweenTargetDocument;
-      }
-      return this.parseSVG(src);
+      return this.parseSVG(this.svg());
     } catch (e) {
       useLogger().warn(`Failed to parse SVG document: ${e}`);
       return {
         size: new Vector2(0, 0),
         nodes: [],
       };
-    } finally {
-      this.lastTweenTargetSrc = null;
-      this.lastTweenTargetDocument = null;
     }
   }
 
@@ -485,6 +459,13 @@ export class SVG extends Shape {
   @computed()
   protected documentNodes() {
     return this.document().nodes.map(node => node.shape);
+  }
+
+  @computed()
+  private drawnNodes(): Node[] {
+    return (
+      this.drawnMorph()?.shapes.map(({shape}) => shape) ?? this.documentNodes()
+    );
   }
 
   /** Convert the SVG colors of a shape to Canvas Commons colors. */
@@ -1058,4 +1039,20 @@ export class SVG extends Shape {
       };
     }
   }
+}
+
+/** Copy a drawn shape with the opacity it has now. */
+function cloneShape(shape: SVGShape): SVGShape {
+  return pairShapes(shape, shape.shape.clone({opacity: shape.shape.opacity()}));
+}
+
+function pairShapes(shape: SVGShape, node: Node): SVGShape {
+  const nodes = node.children();
+  return {
+    id: shape.id,
+    shape: node,
+    children: shape.children?.map((child, index) =>
+      pairShapes(child, nodes[index]),
+    ),
+  };
 }

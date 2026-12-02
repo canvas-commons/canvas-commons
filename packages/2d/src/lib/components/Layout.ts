@@ -1,6 +1,7 @@
 import {
   BBox,
   DEFAULT,
+  DetailedError,
   Direction,
   InterpolationFunction,
   Origin,
@@ -34,6 +35,7 @@ import {
   defaultStyle,
   initial,
   interpolation,
+  isComputing,
   nodeName,
   signal,
   vector2Signal,
@@ -76,6 +78,7 @@ import {
   toYogaJustifyContent,
   type YogaNode,
 } from '../utils/yoga';
+import readSizeDuringLayout from './__logs__/read-size-during-layout';
 import {ContentFloors} from './contentFloors';
 import {
   BoxDelta,
@@ -564,7 +567,7 @@ export class Layout extends Node {
   }
 
   protected getWidth(): number {
-    return this.computedSize().width;
+    return this.sizeOutsideLayout().width;
   }
   protected setWidth(value: SignalValue<Length>) {
     this.width.context.setter(value);
@@ -584,7 +587,7 @@ export class Layout extends Node {
   }
 
   protected getHeight(): number {
-    return this.computedSize().height;
+    return this.sizeOutsideLayout().height;
   }
   protected setHeight(value: SignalValue<Length>) {
     this.height.context.setter(value);
@@ -601,6 +604,18 @@ export class Layout extends Node {
       time,
       timingFunction,
     );
+  }
+
+  /** {@link computedSize}, refused while its own layout is calculated. */
+  private sizeOutsideLayout(): Vector2 {
+    if (isComputing(this.layoutRoot().requestLayoutUpdate)) {
+      throw new DetailedError({
+        message: `The size of ${this.key} is read while its layout is being calculated.`,
+        remarks: readSizeDuringLayout,
+        inspect: this.key,
+      });
+    }
+    return this.computedSize();
   }
 
   /**

@@ -1421,6 +1421,11 @@ export class Node implements Promisable<Node> {
    * A reactive copy has all its properties dynamically updated to match the
    * source node.
    *
+   * Do not add a reactive copy to the layout that sizes its source: the copy
+   * reads the size of the source, and the layout needs the copy to size the
+   * source. This logs an error. Use {@link clone} or {@link snapshotClone} for
+   * a copy in the same layout, or add the reactive copy outside that layout.
+   *
    * @param customProps - Properties to override.
    */
   public reactiveClone(customProps: NodeState = {}): this {

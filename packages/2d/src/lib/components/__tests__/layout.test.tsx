@@ -1,11 +1,18 @@
-import {Vector2, createRef, linear, waitFor} from '@canvas-commons/core';
-import {describe, expect, it} from 'vitest';
+import {
+  Vector2,
+  createRef,
+  linear,
+  useLogger,
+  waitFor,
+} from '@canvas-commons/core';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {useScene2D} from '../../scenes';
 import {Layout} from '../Layout';
 import {Rect} from '../Rect';
 import {Txt} from '../Txt';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
+import {mockTextContext} from './mockTextContext';
 
 describe('Layout (yoga)', () => {
   mockScene2D();
@@ -659,6 +666,31 @@ describe('Layout', () => {
         yield* stack().insert(newItem, 1, 0.5);
 
         expect(stack().children()[1]).toBe(newItem);
+      }),
+    );
+  });
+});
+
+describe('a size read during its own layout', () => {
+  mockScene2D();
+  mockTextContext(10);
+  afterEach(() => vi.restoreAllMocks());
+
+  it('logs an error naming the source and keeps its size', () => {
+    const error = vi.spyOn(useLogger(), 'error').mockImplementation(() => {});
+    const source = new Txt({text: 'abcd', fontSize: 10, lineHeight: 20});
+    const reader = new Rect({height: () => source.size.y()});
+    const card = new Rect({layout: true, alignItems: 'start'});
+    card.add([source, reader]);
+    useScene2D().getView().add(card);
+
+    expect(reader.size().y).toBe(0);
+    expect(source.size().toArray()).toEqual([40, 20]);
+    expect(error).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining(source.key),
+        remarks: expect.stringContaining('snapshotClone()'),
       }),
     );
   });

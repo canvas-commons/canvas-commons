@@ -18,6 +18,7 @@ import {
   tween,
   unwrap,
   useLogger,
+  waitFor,
 } from '@canvas-commons/core';
 import {
   ContentBoxKey,
@@ -882,6 +883,10 @@ export class Txt extends Shape {
     interpolationFunction: InterpolationFunction<string>,
   ): ThreadGenerator {
     this.text.context.settleEdits();
+    if (value === this.text()) {
+      yield* waitFor(time);
+      return;
+    }
     const children = this.children();
     if (children.length !== 1 || !(children[0] instanceof TxtLeaf)) {
       this.text.save();

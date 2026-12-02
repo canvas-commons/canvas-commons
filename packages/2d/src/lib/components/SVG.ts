@@ -852,7 +852,7 @@ export class SVG extends Shape {
     );
     const style = SVG.getElementStyle(child, inheritedStyle);
     const id = child.id ?? '';
-    if (child.tagName === 'g') {
+    if (child.tagName === 'g' || child.tagName === 'a') {
       yield* SVG.extractGroupNodes(
         child,
         svgRoot,

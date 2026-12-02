@@ -1,4 +1,5 @@
-import {Semaphore, useLogger} from '../utils';
+import {Semaphore} from '../utils/Semaphore';
+import {useLogger} from '../utils/useScene';
 import type {MetaField} from './MetaField';
 
 /**

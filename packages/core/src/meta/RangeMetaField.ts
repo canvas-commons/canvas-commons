@@ -1,5 +1,5 @@
-import {clamp} from '../tweening';
-import {EPSILON} from '../types';
+import {clamp} from '../tweening/interpolationFunctions';
+import {EPSILON} from '../types/Type';
 import {MetaField} from './MetaField';
 
 /**

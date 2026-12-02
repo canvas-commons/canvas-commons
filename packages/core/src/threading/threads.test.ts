@@ -1,8 +1,12 @@
 import {afterAll, beforeAll, describe, expect, test, vi} from 'vitest';
-import {PlaybackManager, PlaybackStatus} from '../app';
-import {noop, run, waitFor} from '../flow';
-import {endPlayback, startPlayback, useThread} from '../utils';
-import {Thread} from './Thread';
+import {PlaybackManager} from '../app/PlaybackManager';
+import {PlaybackStatus} from '../app/PlaybackStatus';
+import {noop} from '../flow/noop';
+import {run} from '../flow/run';
+import {waitFor} from '../flow/scheduling';
+import {endPlayback, startPlayback} from '../utils/usePlayback';
+import {useThread} from '../utils/useThread';
+import type {Thread} from './Thread';
 import {cancel} from './cancel';
 import {spawn} from './spawn';
 import {threads} from './threads';

@@ -1,4 +1,5 @@
-import {PossibleVector2, Vector2} from '../types';
+import type {PossibleVector2} from '../types/Vector';
+import {Vector2} from '../types/Vector';
 import {MetaField} from './MetaField';
 
 /**

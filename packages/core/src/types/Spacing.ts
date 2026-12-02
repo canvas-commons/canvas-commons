@@ -1,6 +1,9 @@
-import {CompoundSignal, CompoundSignalContext, SignalValue} from '../signals';
-import {InterpolationFunction, map} from '../tweening';
-import {Type, WebGLConvertible} from './Type';
+import type {CompoundSignal} from '../signals/CompoundSignalContext';
+import {CompoundSignalContext} from '../signals/CompoundSignalContext';
+import type {SignalValue} from '../signals/types';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
+import {map} from '../tweening/interpolationFunctions';
+import type {Type, WebGLConvertible} from './Type';
 
 export type SerializedSpacing = {
   top: number;

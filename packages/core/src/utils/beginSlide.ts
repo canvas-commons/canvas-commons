@@ -1,4 +1,4 @@
-import type {ThreadGenerator} from '../threading';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
 import {useScene} from './useScene';
 import {useThread} from './useThread';
 

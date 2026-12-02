@@ -1,6 +1,8 @@
-import {decorate, threadable} from '../decorators';
-import {ThreadGenerator} from '../threading';
-import {useLogger, useThread} from '../utils';
+import {decorate} from '../decorators/decorate';
+import {threadable} from '../decorators/threadable';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {useLogger} from '../utils/useScene';
+import {useThread} from '../utils/useThread';
 
 type ProgressFunction = (value: number, time: number) => void;
 

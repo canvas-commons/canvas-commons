@@ -1,8 +1,10 @@
 import {beforeEach, describe, expect, test, vi} from 'vitest';
-import {LogLevel, Logger} from '../app';
-import {Scene} from '../scenes';
-import {BBox, Vector2} from '../types';
-import {debug, startScene, useLogger} from '../utils';
+import {LogLevel, Logger} from '../app/Logger';
+import type {Scene} from '../scenes/Scene';
+import {BBox} from '../types/BBox';
+import {Vector2} from '../types/Vector';
+import {debug} from './debug';
+import {startScene, useLogger} from './useScene';
 
 describe('debug()', () => {
   beforeEach(() => {

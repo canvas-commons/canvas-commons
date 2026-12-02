@@ -1,4 +1,4 @@
-import {ValueDispatcher} from '../../events';
+import {ValueDispatcher} from '../../events/ValueDispatcher';
 import type {Scene} from '../Scene';
 import type {TimeEvent} from './TimeEvent';
 import type {TimeEvents} from './TimeEvents';

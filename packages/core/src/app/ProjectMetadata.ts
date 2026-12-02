@@ -1,14 +1,14 @@
-import {
-  ColorMetaField,
-  EnumMetaField,
-  ExporterMetaField,
-  MetaField,
-  NumberMetaField,
-  ObjectMetaField,
-  RangeMetaField,
-  Vector2MetaField,
-} from '../meta';
-import {CanvasColorSpace, Color, Vector2} from '../types';
+import {ColorMetaField} from '../meta/ColorMetaField';
+import {EnumMetaField} from '../meta/EnumMetaField';
+import {ExporterMetaField} from '../meta/ExporterMetaFile';
+import {MetaField} from '../meta/MetaField';
+import {NumberMetaField} from '../meta/NumberMetaField';
+import {ObjectMetaField} from '../meta/ObjectMetaField';
+import {RangeMetaField} from '../meta/RangeMetaField';
+import {Vector2MetaField} from '../meta/Vector2MetaField';
+import type {CanvasColorSpace} from '../types/Canvas';
+import type {Color} from '../types/Color';
+import {Vector2} from '../types/Vector';
 import {ColorSpaces, FrameRates, Scales} from './presets';
 import type {Project} from './Project';
 

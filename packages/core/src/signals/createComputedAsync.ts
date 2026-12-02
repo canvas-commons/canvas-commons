@@ -1,10 +1,8 @@
-import {
-  Computed,
-  ComputedContext,
-  createSignal,
-  PromiseHandle,
-} from '../signals';
+import type {Computed} from './ComputedContext';
+import {ComputedContext} from './ComputedContext';
 import {createComputed} from './createComputed';
+import {createSignal} from './createSignal';
+import type {PromiseHandle} from './DependencyContext';
 
 export function createComputedAsync<T>(
   factory: () => Promise<T>,

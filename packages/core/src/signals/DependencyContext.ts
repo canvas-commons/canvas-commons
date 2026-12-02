@@ -1,6 +1,7 @@
-import {FlagDispatcher, Subscribable} from '../events';
-import {Promisable} from '../threading';
-import {DetailedError} from '../utils';
+import type {Subscribable} from '../events/EventDispatcherBase';
+import {FlagDispatcher} from '../events/FlagDispatcher';
+import type {Promisable} from '../threading/ThreadGenerator';
+import {DetailedError} from '../utils/DetailedError';
 
 export interface PromiseHandle<T> {
   promise: Promise<T>;

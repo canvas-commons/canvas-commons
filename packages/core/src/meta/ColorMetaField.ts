@@ -1,4 +1,5 @@
-import {Color, PossibleColor} from '../types';
+import type {PossibleColor} from '../types/Color';
+import {Color} from '../types/Color';
 import {MetaField} from './MetaField';
 
 /**

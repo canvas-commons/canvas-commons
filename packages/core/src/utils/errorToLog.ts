@@ -1,4 +1,4 @@
-import type {LogPayload} from '../app';
+import type {LogPayload} from '../app/Logger';
 
 export function errorToLog(error: any): LogPayload {
   return {

@@ -1,9 +1,11 @@
 import {afterAll, beforeAll, describe, expect, test, vi} from 'vitest';
-import {PlaybackManager, PlaybackStatus} from '../app';
-import {waitFor} from '../flow';
-import {ThreadGenerator, threads} from '../threading';
-import {deepLerp} from '../tweening';
-import {endPlayback, startPlayback} from '../utils';
+import {PlaybackManager} from '../app/PlaybackManager';
+import {PlaybackStatus} from '../app/PlaybackStatus';
+import {waitFor} from '../flow/scheduling';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {threads} from '../threading/threads';
+import {deepLerp} from '../tweening/interpolationFunctions';
+import {endPlayback, startPlayback} from '../utils/usePlayback';
 import {createSignal} from './createSignal';
 import {SignalContext} from './SignalContext';
 

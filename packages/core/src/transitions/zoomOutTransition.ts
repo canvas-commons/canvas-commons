@@ -1,9 +1,11 @@
-import {all} from '../flow';
-import {createSignal} from '../signals';
-import {ThreadGenerator} from '../threading';
-import {clampRemap, easeInOutCubic, linear} from '../tweening';
-import {BBox, Vector2} from '../types';
-import {useScene} from '../utils';
+import {all} from '../flow/all';
+import {createSignal} from '../signals/createSignal';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {clampRemap} from '../tweening/interpolationFunctions';
+import {easeInOutCubic, linear} from '../tweening/timingFunctions';
+import type {BBox} from '../types/BBox';
+import {Vector2} from '../types/Vector';
+import {useScene} from '../utils/useScene';
 import {useTransition} from './useTransition';
 
 /**

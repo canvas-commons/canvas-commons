@@ -1,6 +1,6 @@
-import {useThread} from '../utils';
+import {useThread} from '../utils/useThread';
 import {findThread} from './Thread';
-import {ThreadGenerator} from './ThreadGenerator';
+import type {ThreadGenerator} from './ThreadGenerator';
 
 /**
  * Cancel all listed tasks.

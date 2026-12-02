@@ -1,4 +1,5 @@
-import {errorToLog, useLogger} from '../utils';
+import {errorToLog} from '../utils/errorToLog';
+import {useLogger} from '../utils/useScene';
 import {DependencyContext} from './DependencyContext';
 
 export interface Computed<TValue> {

@@ -1,5 +1,5 @@
 import {describe, expect, test, vi} from 'vitest';
-import {Vector2} from '../types';
+import {Vector2} from '../types/Vector';
 import {deepLerp} from './interpolationFunctions';
 
 describe('deepLerp', () => {

@@ -1,8 +1,10 @@
-import {EventDispatcher} from '../events';
-import {noop} from '../flow';
-import {createSignal} from '../signals';
-import {endThread, isThreadRunning, startThread, useLogger} from '../utils';
-import {ThreadGenerator, isThreadGenerator} from './ThreadGenerator';
+import {EventDispatcher} from '../events/EventDispatcher';
+import {noop} from '../flow/noop';
+import {createSignal} from '../signals/createSignal';
+import {useLogger} from '../utils/useScene';
+import {endThread, isThreadRunning, startThread} from '../utils/useThread';
+import type {ThreadGenerator} from './ThreadGenerator';
+import {isThreadGenerator} from './ThreadGenerator';
 import reusedGenerator from './__logs__/reused-generator';
 import {getTaskName, setTaskName} from './names';
 

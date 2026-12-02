@@ -1,5 +1,6 @@
-import type {ExporterClass, Project} from '../app';
-import {ValueDispatcher} from '../events';
+import type {ExporterClass} from '../app/Exporter';
+import type {Project} from '../app/Project';
+import {ValueDispatcher} from '../events/ValueDispatcher';
 import {EnumMetaField} from './EnumMetaField';
 import {MetaField} from './MetaField';
 

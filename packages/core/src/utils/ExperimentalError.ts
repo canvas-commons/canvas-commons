@@ -1,4 +1,4 @@
-import type {LogPayload} from '../app';
+import type {LogPayload} from '../app/Logger';
 import {DetailedError} from './DetailedError';
 import experimentalFeatures from './__logs__/experimental-features';
 

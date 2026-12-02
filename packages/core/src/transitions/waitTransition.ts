@@ -1,6 +1,6 @@
-import {waitFor} from '../flow';
-import {SignalValue} from '../signals';
-import {ThreadGenerator} from '../threading';
+import {waitFor} from '../flow/scheduling';
+import type {SignalValue} from '../signals/types';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
 import {useTransition} from './useTransition';
 
 /**

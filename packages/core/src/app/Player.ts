@@ -1,18 +1,19 @@
-import {
-  AsyncEventDispatcher,
-  EventDispatcher,
-  ValueDispatcher,
-} from '../events';
-import {AudioManager, AudioManagerPool, AudioResourceManager} from '../media';
-import {Scene, Sound} from '../scenes';
-import {EditableTimeEvents} from '../scenes/timeEvents';
-import {clamp} from '../tweening';
-import {Vector2} from '../types';
-import {Semaphore} from '../utils';
-import {Logger} from './Logger';
+import {AsyncEventDispatcher} from '../events/AsyncEventDispatcher';
+import {EventDispatcher} from '../events/EventDispatcher';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import type {AudioManager} from '../media/AudioManager';
+import {AudioManagerPool} from '../media/AudioManagerPool';
+import {AudioResourceManager} from '../media/AudioResourceManager';
+import type {Scene} from '../scenes/Scene';
+import type {Sound} from '../scenes/Sounds';
+import {EditableTimeEvents} from '../scenes/timeEvents/EditableTimeEvents';
+import {clamp} from '../tweening/interpolationFunctions';
+import {Vector2} from '../types/Vector';
+import {Semaphore} from '../utils/Semaphore';
+import type {Logger} from './Logger';
 import {PlaybackManager, PlaybackState} from './PlaybackManager';
 import {PlaybackStatus} from './PlaybackStatus';
-import {Project} from './Project';
+import type {Project} from './Project';
 import {SharedWebGLContext} from './SharedWebGLContext';
 
 export interface PlayerState extends Record<string, unknown> {

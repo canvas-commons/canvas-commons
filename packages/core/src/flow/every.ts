@@ -1,6 +1,7 @@
-import {decorate, threadable} from '../decorators';
-import {ThreadGenerator} from '../threading';
-import {usePlayback} from '../utils';
+import {decorate} from '../decorators/decorate';
+import {threadable} from '../decorators/threadable';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {usePlayback} from '../utils/usePlayback';
 
 export interface EveryCallback {
   /**

@@ -1,6 +1,7 @@
-import {Logger} from '../app';
-import {ValueDispatcher} from '../events';
-import {AudioData, EMPTY_AUDIO_DATA} from './AudioData';
+import type {Logger} from '../app/Logger';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import type {AudioData} from './AudioData';
+import {EMPTY_AUDIO_DATA} from './AudioData';
 
 export class AudioResourceManager {
   private readonly context = new AudioContext();

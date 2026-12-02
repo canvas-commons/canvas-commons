@@ -1,6 +1,9 @@
-import {decorate, threadable} from '../decorators';
-import {ThreadGenerator} from '../threading';
-import {useDuration, usePlayback, useThread} from '../utils';
+import {decorate} from '../decorators/decorate';
+import {threadable} from '../decorators/threadable';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {useDuration} from '../utils/useDuration';
+import {usePlayback} from '../utils/usePlayback';
+import {useThread} from '../utils/useThread';
 
 decorate(waitUntil, threadable());
 /**

@@ -1,12 +1,14 @@
-import type {Logger, PlaybackStatus, SharedWebGLContext} from '../app';
+import type {Logger} from '../app/Logger';
+import type {PlaybackStatus} from '../app/PlaybackStatus';
+import type {SharedWebGLContext} from '../app/SharedWebGLContext';
+import type {SubscribableEvent} from '../events/EventDispatcher';
 import type {
-  SubscribableEvent,
   SubscribableValueEvent,
   ValueDispatcher,
-} from '../events';
-import type {Plugin} from '../plugin';
-import type {SignalValue} from '../signals';
-import type {Vector2} from '../types';
+} from '../events/ValueDispatcher';
+import type {Plugin} from '../plugin/Plugin';
+import type {SignalValue} from '../signals/types';
+import type {Vector2} from '../types/Vector';
 import type {LifecycleEvents} from './LifecycleEvents';
 import type {Random} from './Random';
 import type {SceneMetadata} from './SceneMetadata';
@@ -14,7 +16,7 @@ import type {Shaders} from './Shaders';
 import type {Slides} from './Slides';
 import type {Sounds} from './Sounds';
 import type {Variables} from './Variables';
-import type {TimeEvents} from './timeEvents';
+import type {TimeEvents} from './timeEvents/TimeEvents';
 
 /**
  * The constructor used when creating new scenes.

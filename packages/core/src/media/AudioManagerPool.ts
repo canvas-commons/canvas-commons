@@ -1,7 +1,7 @@
-import {Logger} from '../app';
-import {Sound} from '../scenes';
+import type {Logger} from '../app/Logger';
+import type {Sound} from '../scenes/Sounds';
 import {AudioManager} from './AudioManager';
-import {AudioResourceManager} from './AudioResourceManager';
+import type {AudioResourceManager} from './AudioResourceManager';
 
 export class AudioManagerPool {
   private readonly context = new AudioContext();

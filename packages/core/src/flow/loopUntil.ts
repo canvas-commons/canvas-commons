@@ -1,7 +1,8 @@
-import {decorate, threadable} from '../decorators';
-import {ThreadGenerator} from '../threading';
-import {useDuration} from '../utils';
-import {LoopCallback} from './loop';
+import {decorate} from '../decorators/decorate';
+import {threadable} from '../decorators/threadable';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {useDuration} from '../utils/useDuration';
+import type {LoopCallback} from './loop';
 import {loopFor} from './loopFor';
 
 decorate(loopUntil, threadable());

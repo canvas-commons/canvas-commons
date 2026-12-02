@@ -1,11 +1,10 @@
-import {
-  BoolMetaField,
-  ColorMetaField,
-  MetaField,
-  ObjectMetaField,
-  Vector2MetaField,
-} from '../meta';
-import {Color, Vector2} from '../types';
+import {BoolMetaField} from '../meta/BoolMetaField';
+import {ColorMetaField} from '../meta/ColorMetaField';
+import {MetaField} from '../meta/MetaField';
+import {ObjectMetaField} from '../meta/ObjectMetaField';
+import {Vector2MetaField} from '../meta/Vector2MetaField';
+import {Color} from '../types/Color';
+import {Vector2} from '../types/Vector';
 
 /**
  * Create a runtime representation of the settings metadata.

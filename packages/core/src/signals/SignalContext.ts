@@ -1,15 +1,15 @@
-import {run, waitFor} from '../flow';
-import {ThreadGenerator} from '../threading';
-import {
-  InterpolationFunction,
-  TimingFunction,
-  easeInOutCubic,
-  tween,
-} from '../tweening';
-import {errorToLog, useLogger} from '../utils';
+import {run} from '../flow/run';
+import {waitFor} from '../flow/scheduling';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
+import type {TimingFunction} from '../tweening/timingFunctions';
+import {easeInOutCubic} from '../tweening/timingFunctions';
+import {tween} from '../tweening/tween';
+import {errorToLog} from '../utils/errorToLog';
+import {useLogger} from '../utils/useScene';
 import {DependencyContext} from './DependencyContext';
 import {DEFAULT} from './symbols';
-import {
+import type {
   SignalExtensions,
   SignalGenerator,
   SignalGetter,

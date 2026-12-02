@@ -1,14 +1,16 @@
-import {ValueDispatcher} from '../events';
-import type {Scene, Slide} from '../scenes';
-import {ReadOnlyTimeEvents} from '../scenes/timeEvents';
-import {Vector2} from '../types';
-import {Semaphore} from '../utils';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import type {Scene} from '../scenes/Scene';
+import type {Slide} from '../scenes/Slides';
+import {ReadOnlyTimeEvents} from '../scenes/timeEvents/ReadOnlyTimeEvents';
+import {Vector2} from '../types/Vector';
+import {Semaphore} from '../utils/Semaphore';
 import type {Logger} from './Logger';
 import {PlaybackManager, PlaybackState} from './PlaybackManager';
 import {PlaybackStatus} from './PlaybackStatus';
 import type {Project} from './Project';
 import {SharedWebGLContext} from './SharedWebGLContext';
-import {Stage, StageSettings} from './Stage';
+import type {StageSettings} from './Stage';
+import {Stage} from './Stage';
 
 export interface PresenterSettings extends StageSettings {
   name: string;

@@ -1,15 +1,18 @@
-import {EventDispatcher, ValueDispatcher} from '../events';
-import type {Scene, Sound} from '../scenes';
-import {ReadOnlyTimeEvents} from '../scenes/timeEvents';
-import {clampRemap} from '../tweening';
-import {Vector2} from '../types';
-import {Semaphore} from '../utils';
+import {EventDispatcher} from '../events/EventDispatcher';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import type {Scene} from '../scenes/Scene';
+import type {Sound} from '../scenes/Sounds';
+import {ReadOnlyTimeEvents} from '../scenes/timeEvents/ReadOnlyTimeEvents';
+import {clampRemap} from '../tweening/interpolationFunctions';
+import {Vector2} from '../types/Vector';
+import {Semaphore} from '../utils/Semaphore';
 import type {Exporter} from './Exporter';
 import {PlaybackManager, PlaybackState} from './PlaybackManager';
 import {PlaybackStatus} from './PlaybackStatus';
 import type {Project} from './Project';
 import {SharedWebGLContext} from './SharedWebGLContext';
-import {Stage, StageSettings} from './Stage';
+import type {StageSettings} from './Stage';
+import {Stage} from './Stage';
 import {TimeEstimator} from './TimeEstimator';
 
 export interface RendererSettings extends StageSettings {

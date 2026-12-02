@@ -1,6 +1,8 @@
 import chroma from 'chroma-js';
-import {Signal, SignalContext, SignalValue} from '../signals';
-import type {InterpolationFunction} from '../tweening';
+import type {Signal} from '../signals/SignalContext';
+import {SignalContext} from '../signals/SignalContext';
+import type {SignalValue} from '../signals/types';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
 import type {Type, WebGLConvertible} from './Type';
 
 export type SerializedColor = string;

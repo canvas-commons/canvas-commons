@@ -1,4 +1,4 @@
-import {Random} from '../scenes';
+import {Random} from '../scenes/Random';
 import {useScene} from './useScene';
 
 /**

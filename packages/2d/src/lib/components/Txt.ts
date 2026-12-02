@@ -2171,6 +2171,7 @@ export class Txt extends Shape {
       blockWidth: request.blockWidth,
       blockHeight: request.blockHeight,
       measurer: canvasParagraphMeasurer,
+      keepEndSpaces: this.textWrap() === 'pre',
     });
     paragraph.placed.unshift({key, placed, paint: null});
     paragraph.placed.length = Math.min(
@@ -3857,6 +3858,7 @@ export class Txt extends Shape {
         blockWidth: maxWidth,
         blockHeight: maxHeight,
         measurer,
+        keepEndSpaces: this.textWrap() === 'pre',
       },
     );
     return paragraphFitMiss(

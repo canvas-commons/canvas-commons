@@ -265,6 +265,24 @@ describe('Txt span glyphs', () => {
   });
 });
 
+describe('Txt spaces at the end of a pre line', () => {
+  mockScene2D();
+  failOnSceneErrors();
+  fakeFont();
+
+  const probe = (props: TxtProps) => {
+    const txt = new DrawProbe({fontSize: 20, lineHeight: 20, ...props});
+    add(txt);
+    return txt;
+  };
+
+  it('counts them in the width, before a newline and at the end', () => {
+    expect(probe({text: '  ab  ', textWrap: 'pre'}).size().x).toBe(60);
+    expect(probe({text: 'ab  \ncd', textWrap: 'pre'}).size().x).toBe(40);
+    expect(probe({text: 'ab  '}).size().x).toBe(20);
+  });
+});
+
 describe('Txt autoSize', () => {
   mockScene2D();
   failOnSceneErrors();

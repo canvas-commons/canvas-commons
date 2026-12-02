@@ -22,7 +22,6 @@ export * from './Spline';
 export * from './SVG';
 export * from './Txt';
 export type {TxtChange, TxtRange, TxtTag, TxtTransitions} from './txtContent';
-export type {TxtSnapshot, TxtSnapshotPart} from './TxtLayout';
 export type {
   TxtEditOptions,
   TxtMotion,

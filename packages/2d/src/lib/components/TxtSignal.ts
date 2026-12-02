@@ -5,13 +5,15 @@ import {
   SignalContext,
   SignalExtensions,
   SignalValue,
+  SimpleSignal,
   ThreadGenerator,
   TimingFunction,
   createComputed,
   createSignal,
   deepLerp,
-  easeInOutCubic,
   isReactive,
+  linear,
+  textLerp,
   unwrap,
   waitFor,
 } from '@canvas-commons/core';
@@ -23,16 +25,22 @@ import {
   ContentUnit,
   EditDiffer,
   EditOptions,
+  OverwriteDiffer,
+  TypedTransitions,
+  defaultTokenize,
   editCall,
   spliceContent,
 } from '../content';
 import {addInitializer, getPropertyMetaOrCreate} from '../decorators';
 import {makeSignalExtensions} from '../utils/makeSignalExtensions';
+import type {Layout} from './Layout';
+import type {Node} from './Node';
 import {Txt} from './Txt';
-import {TxtSnapshot} from './TxtLayout';
 import {TxtLeaf} from './TxtLeaf';
 import {
+  LeafSpan,
   TxtChange,
+  TxtGhost,
   TxtKeys,
   TxtPiece,
   TxtPieces,
@@ -42,11 +50,12 @@ import {
   leafSpans,
   leafTexts,
   templateReplacements,
+  txtPieces,
   txtSplices,
   txtUnits,
 } from './txtContent';
 
-export type TxtMotion = ContentMotion<TxtPiece, TxtSnapshot, TxtChange>;
+export type TxtMotion = ContentMotion<TxtPiece, TxtGhost, TxtChange>;
 
 type EditTransitions = Partial<TxtTransitions>;
 
@@ -135,6 +144,15 @@ export class TxtSignalContext<TOwner>
 
   private readonly keys = createSignal<TxtKeys | null>(null);
 
+  /** The whole-text tween started last, which alone sets its target when it ends. */
+  private newestTween: object | null = null;
+
+  /** The inline objects each whole-text tween removes, by the progress of its edit. */
+  private readonly removals = new WeakMap<
+    SimpleSignal<number>,
+    readonly Layout[]
+  >();
+
   /** The units of the text this node lays out, keyed by the last edit. */
   public readonly units = createComputed(() => {
     const leaves = this.node.textLeaves();
@@ -149,14 +167,12 @@ export class TxtSignalContext<TOwner>
     interpolation: InterpolationFunction<string> = deepLerp,
   ) {
     super(initial, interpolation, owner, undefined, extensions);
-    const adapter: ContentAdapter<TxtPiece, TxtSnapshot, TxtChange> = {
+    const adapter: ContentAdapter<TxtPiece, TxtGhost, TxtChange> = {
       ...TxtPieces,
       layout: units => this.node.layoutText(units),
+      measures: 'frame',
       change: (removed, inserted) => ({removed, inserted}),
-      snapshots: () => {
-        const layout = this.node.layoutText(this.units());
-        return (from, to, at) => layout.snapshot(from, to, at);
-      },
+      snapshots: units => (from, to) => ({units, from, to}),
       morphs: () => [],
     };
     this.motion = new ContentMotion(adapter, () =>
@@ -180,16 +196,17 @@ export class TxtSignalContext<TOwner>
     return super.isTweening() || this.root().motion.entries.size() > 0;
   }
 
-  /** Tween as one edit, or interpolate on a text path or with the caller's interpolation. */
+  /** Tween as one edit, typed unless the node has transitions, or interpolate on a path or with the caller's interpolation. */
   protected override *tween(
     value: SignalValue<string> | typeof DEFAULT,
     duration: number,
     timingFunction: TimingFunction,
     interpolationFunction: InterpolationFunction<string>,
   ): ThreadGenerator {
+    const typed = interpolationFunction === textLerp;
     if (
       this.node.textRoot().textPath() !== null ||
-      interpolationFunction !== deepLerp
+      (interpolationFunction !== deepLerp && !typed)
     ) {
       yield* super.tween(
         value,
@@ -201,23 +218,94 @@ export class TxtSignalContext<TOwner>
     }
     const resolved = value === DEFAULT ? (this.getInitial() ?? '') : value;
     const target = textOf(unwrap(resolved));
+    const tween = {};
+    this.newestTween = tween;
     if (target === this.get()) {
       yield* waitFor(duration);
     } else {
-      const children = this.node.children();
-      if (children.length !== 1 || !(children[0] instanceof TxtLeaf)) {
-        this.save();
-      }
-      yield* this.animate(
-        units => this.template(units, [target], this.node.differ()),
+      const edit = this.animate(
+        units => this.overwrite(units, target),
         duration,
-        {},
+        typed ? TypedTransitions : this.node.textTweenTransitions(),
         timingFunction,
+        () => {
+          if (isReactive(resolved)) this.follow(resolved);
+        },
       );
+      this.root().removals.set(edit.progress, this.node.inlineObjects());
+      yield* edit;
     }
-    if (isReactive(resolved) && this.get() === target) {
+    if (this.newestTween !== tween || this.get() !== target) return;
+    const children = this.node.children();
+    if (
+      isReactive(resolved) ||
+      children.length !== 1 ||
+      !(children[0] instanceof TxtLeaf)
+    ) {
       this.set(resolved);
     }
+  }
+
+  /**
+   * Overwrite the text from the first word that differs, or from the first
+   * span before it: removed text keeps its style, and the target is typed into
+   * a leaf of this node.
+   */
+  private overwrite(
+    units: readonly ContentUnit<TxtPiece>[],
+    target: string,
+  ): ContentChange<TxtPiece> {
+    const spans = this.ownSpans();
+    const current = this.texts(spans.map(span => span.leaf)).join('');
+    const base = spans[0]?.start ?? 0;
+    const [differs] = OverwriteDiffer.diff(
+      current,
+      target,
+      defaultTokenize,
+    ).replacements;
+    const styled = spans.find(span => span.leaf.parent() !== this.node);
+    const from = Math.min(
+      differs?.from ?? current.length,
+      styled ? styled.start - base : current.length,
+    );
+    const at = base + from;
+    const own = spans.find(
+      span =>
+        span.leaf.parent() === this.node && span.start <= at && at <= span.end,
+    );
+    const leaf = own?.leaf ?? this.ownLeafBefore(spans, at);
+    return spliceContent(TxtPieces, units, [
+      {
+        from: base + from,
+        to: base + current.length,
+        inserted: txtPieces(leaf, target.slice(from)),
+      },
+    ]);
+  }
+
+  /** Bind each leaf of this node to its part of `value`, and the last leaf that holds text to the rest. */
+  private follow(value: SignalValue<string>) {
+    const read = () => textOf(unwrap(value));
+    const spans = this.ownSpans();
+    const base = spans[0]?.start ?? 0;
+    const own = spans.filter(span => span.leaf.parent() === this.node);
+    const last = [...own].reverse().find(span => span.end > span.start);
+    for (const {leaf, start, end} of own) {
+      const [from, to] = [start - base, end - base];
+      if (leaf === last?.leaf) leaf.text(() => read().slice(from));
+      else if (to > from) leaf.text(() => read().slice(from, to));
+    }
+  }
+
+  /** A new leaf of this node, before the child that holds the text at `at`. */
+  private ownLeafBefore(spans: readonly LeafSpan[], at: number): TxtLeaf {
+    const leaf = new TxtLeaf({});
+    let child: Node | null = spans.find(span => span.end > at)?.leaf ?? null;
+    while (child && child.parent() !== this.node) child = child.parent();
+    const children = this.node.children();
+    const index = child ? children.indexOf(child) : children.length;
+    this.node.insert(leaf, index);
+    return leaf;
   }
 
   public edit(
@@ -365,6 +453,11 @@ export class TxtSignalContext<TOwner>
     return this.invokable;
   }
 
+  /** The inline objects the edit that runs on `progress` removes. */
+  public removedBy(progress: SimpleSignal<number>): readonly Layout[] {
+    return this.removals.get(progress) ?? [];
+  }
+
   /** The text signal of the root `Txt`, which holds the motion. */
   private root(): TxtSignalContext<Txt> {
     return this.node.textRoot().text.context;
@@ -465,14 +558,18 @@ export class TxtSignalContext<TOwner>
     plan: TxtPlan,
     duration: number,
     transitions: EditTransitions = {},
-    timing: TimingFunction = easeInOutCubic,
+    timing: TimingFunction = linear,
+    written: () => void = () => {},
   ): TxtEdit {
     const root = this.root();
     const own =
       this.node.textRoot() === this.node ? {} : this.node.transitions();
     return root.motion.animate(
       () => root.units(),
-      units => root.write(units),
+      units => {
+        root.write(units);
+        written();
+      },
       plan,
       (_, from, to): TxtRange => {
         const start = this.ownSpans()[0]?.start ?? 0;

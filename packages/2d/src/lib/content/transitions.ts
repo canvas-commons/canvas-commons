@@ -69,7 +69,7 @@ interface LineLook {
   readonly minSweep: number;
 }
 
-/** Hide leaving units, glide kept ones along their lines, then show arriving ones; a unit that changes line hides and shows. */
+/** Hide leaving units, glide kept ones along their lines, then show arriving ones; a unit that changes line or moves past other text hides and shows. */
 function lineStable(look: LineLook): Transitions {
   const hide = (pose: UnitPose, progress: number, unit: UnitState) => {
     const window = shareOf(
@@ -94,11 +94,17 @@ function lineStable(look: LineLook): Transitions {
       if (unit.role === 'arriving') return pose;
       if (unit.role === 'leaving') return glideBy(pose, delta, 1);
       const {lines} = unit;
-      if (lines && !lines.kept && lines.before !== lines.after) {
+      if (
+        lines &&
+        (lines.crosses || (!lines.kept && lines.before !== lines.after))
+      ) {
         return progress < phases(unit.shape).glide[1]
           ? hide(glideBy(pose, delta, 1), progress, unit)
           : show(pose, progress, unit);
       }
+      // A move the edit did not plan comes from the layout changing under it,
+      // so it is drawn where the arriving text is placed.
+      if (unit.shape?.glides === false) return pose;
       const done = easeInOutCubic(through(progress, glideSpan(unit.shape)));
       return glideBy(pose, delta, 1 - done);
     },
@@ -139,7 +145,22 @@ export const SnapTransitions: Transitions = {
   morph: progress => (progress > 0 ? 0 : 1),
 };
 
-/** The characters `[start, end)` of a unit a front shows as it sweeps the text, as `textLerp` does. */
+/** Where the front of a typed replacement is in its text, as `textLerp` sweeps it. */
+export function typedFront(
+  change: UnitChange,
+  progress: number,
+): {front: number; grows: boolean} {
+  const lead = change.trail === 0 ? change.lead : 0;
+  const oldLength = lead + change.removed;
+  const newLength = lead + change.inserted;
+  const grows = newLength >= oldLength;
+  const front = grows
+    ? Math.floor(newLength * progress)
+    : Math.round(oldLength * (1 - progress));
+  return {front: front - lead, grows};
+}
+
+/** The characters `[start, end)` of a unit the front shows: new characters it passed, and old ones it has not. */
 function typedSpan(
   unit: UnitState,
   change: UnitChange,
@@ -147,16 +168,12 @@ function typedSpan(
 ): Span {
   const own = unit.role === 'leaving' ? unit.before : unit.after;
   const length = own ? own.to - own.from : 0;
-  const lead = change.trail === 0 ? change.lead : 0;
-  const oldLength = lead + change.removed;
-  const newLength = lead + change.inserted;
-  const start = lead + change.offset;
-  const grows = newLength >= oldLength;
-  const front = grows
-    ? Math.floor(newLength * progress)
-    : Math.round(oldLength * (1 - progress));
+  const {front, grows} = typedFront(change, progress);
+  const start = change.offset;
   const [first, last] =
-    (unit.role === 'leaving') === grows ? [front, Infinity] : [0, front];
+    (unit.role === 'leaving') === grows
+      ? [front, Infinity]
+      : [-Infinity, front];
   const shown: Span = [
     Math.max(first, start) - start,
     Math.min(last, start + length) - start,
@@ -172,9 +189,8 @@ export interface TypedOptions {
 
 /**
  * Old text is erased and new text typed in reading order, as a text tween
- * types its string. Every character is drawn in the place it ends in. Kept
- * text that new text pushes on takes its place at the start; kept text that
- * removed text pulls back waits until the old text is erased.
+ * types its string. A `Txt` wraps the text typed so far and keeps the breaks
+ * of each line it has typed.
  */
 export function typedTransitions({
   unit: step = 'character',
@@ -197,8 +213,9 @@ export function typedTransitions({
     incoming: (pose, progress, _, unit) => type(pose, progress, unit),
     move: (pose, progress, delta, unit) => {
       if (unit.role === 'arriving') return pose;
-      if (unit.role === 'leaving') return glideBy(pose, delta, 1);
-      if (progress <= 0) return glideBy(pose, delta, 1);
+      if (unit.role === 'leaving' || progress <= 0) {
+        return glideBy(pose, delta, 1);
+      }
       if (!unit.span) return pose;
       const pulledBack =
         unit.before !== null &&
@@ -207,6 +224,7 @@ export function typedTransitions({
       return pulledBack && progress < 1 ? glideBy(pose, delta, 1) : pose;
     },
     morph: progress => 1 - progress,
+    layout: () => 'typed',
   };
 }
 

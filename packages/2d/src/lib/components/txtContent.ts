@@ -22,6 +22,13 @@ export interface TxtPiece {
   readonly text: string;
 }
 
+/** Text an edit removed: the characters `[from, to)` of the units it removed them from. */
+export interface TxtGhost {
+  readonly units: readonly ContentUnit<TxtPiece>[];
+  readonly from: number;
+  readonly to: number;
+}
+
 /** What one replacement of an edit removes and inserts. */
 export interface TxtChange {
   readonly removed: string;
@@ -234,4 +241,5 @@ export const DefaultTxtTransitions: TxtTransitions = {
   move: (pose, progress, delta, unit) =>
     lookOf(unit).move(pose, progress, delta, unit),
   morph: progress => 1 - progress,
+  layout: shape => (shape.appends ? 'typed' : 'posed'),
 };

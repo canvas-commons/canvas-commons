@@ -3,6 +3,7 @@ import {
   Code,
   CodeHighlighter,
   CodeTransitions,
+  DefaultEditDiffer,
   DrawTokenHook,
   EditDiffer,
   Move,
@@ -182,6 +183,7 @@ export default makeScene2D(function* (view) {
       {extract.node}
       <Txt
         ref={words}
+        differ={DefaultEditDiffer}
         anchor={-1}
         x={TEST_X}
         y={row(6) + 20}

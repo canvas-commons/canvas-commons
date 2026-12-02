@@ -10,13 +10,22 @@ import {
 } from '@canvas-commons/core';
 import {
   ContentBoxKey,
+  ContentEditState,
+  ContentLayout,
   ContentUnit,
-  DefaultEditDiffer,
   EditDiffer,
+  LayoutOf,
+  TypedTransitions,
+  UnitChange,
   UnitKey,
   UnitPose,
   createUnitKey,
+  editDiffer,
+  joinText,
   restPose,
+  typedFront,
+  unitAt,
+  unitStarts,
 } from '../content';
 import {
   CurveProfile,
@@ -40,6 +49,7 @@ import {
   OwnerSpan,
   PaintCall,
   ParagraphContent,
+  ParagraphCursor,
   ParagraphItems,
   ParagraphMetrics,
   ParagraphVerticalMetrics,
@@ -77,6 +87,8 @@ import {
 } from '../text';
 import {fontsVersion, is, requestFontLoad, resolveCanvasStyle} from '../utils';
 import {sharedMeasurementContext} from '../utils/measurement';
+import {RecentCache} from '../utils/RecentCache';
+import {sameKey} from '../utils/sameKey';
 import {MeasureMode} from '../utils/yoga';
 import {Circle} from './Circle';
 import {ContentFloors} from './contentFloors';
@@ -87,7 +99,9 @@ import {LayoutSettlers, SettledBoxes} from './settledLayout';
 import {Shape, ShapeProps} from './Shape';
 import {
   DefaultTxtTransitions,
+  TxtGhost,
   TxtPiece,
+  TxtPieces,
   TxtTransitions,
   leafTexts,
 } from './txtContent';
@@ -316,10 +330,114 @@ type PlannedPaint = {
   unit?: number;
 };
 
-/** A unit an edit moves: its paragraph range and rest from the top left. */
-type MovingUnit = {key: UnitKey; from: number; to: number; rest: Vector2};
+/** The offset in `text` that `cursor` of its `items` names. */
+function cursorOffset(
+  items: ParagraphItems,
+  text: string,
+  {segmentIndex, graphemeIndex}: ParagraphCursor,
+): number {
+  if (segmentIndex >= items.kinds.length) return text.length;
+  const start = items.sourceStarts[segmentIndex];
+  if (graphemeIndex === 0) return start;
+  const end = items.sourceEnds[segmentIndex];
+  const graphemes = segment(text.slice(start, end), 'grapheme');
+  return start + (graphemes[graphemeIndex]?.index ?? end - start);
+}
+
+/** The cursor of `items` at `offset` in `text`, or `null` where no item or grapheme starts. */
+function offsetCursor(
+  items: ParagraphItems,
+  text: string,
+  offset: number,
+): ParagraphCursor | null {
+  if (offset >= text.length) {
+    return {segmentIndex: items.kinds.length, graphemeIndex: 0};
+  }
+  const segmentIndex = items.sourceStarts.findIndex(
+    (start, i) => start <= offset && offset < items.sourceEnds[i],
+  );
+  if (segmentIndex < 0) return null;
+  const start = items.sourceStarts[segmentIndex];
+  if (offset === start) return {segmentIndex, graphemeIndex: 0};
+  if (!items.breakableFitAdvances[segmentIndex]) return null;
+  const end = items.sourceEnds[segmentIndex];
+  const graphemeIndex = segment(text.slice(start, end), 'grapheme').findIndex(
+    grapheme => start + grapheme.index === offset,
+  );
+  return graphemeIndex < 0 ? null : {segmentIndex, graphemeIndex};
+}
+
+/** How many texts other than the current one a node keeps laid out. */
+const TextCacheLimit = 16;
+
+type TextCache<T> = RecentCache<T, readonly ContentUnit<TxtPiece>[]>;
+
+/** A unit an edit moves: its paragraph range, its offset in the text, and where it rests. */
+type MovingUnit = {
+  key: UnitKey;
+  from: number;
+  to: number;
+  offset: number;
+  rest: Vector2;
+};
 
 type MovingPaint = {plan: PlannedPaint[]; units: MovingUnit[]};
+
+/** A character run of the text the edits type, and where it sorts. */
+type TypedPiece = {
+  /** Where it sits in the text now; text an edit removed sits between two characters. */
+  at: number;
+  /** Where removed text starts in the text its edit removed, which orders the removed text in one place. */
+  index: number;
+  leaf: TxtLeaf;
+  text: string;
+  /** The unit of the text now, or the removed unit, it is drawn for. */
+  key: UnitKey;
+};
+
+/** The text the edits in flight type now. */
+type TypedText = {
+  units: readonly ContentUnit<TxtPiece>[];
+  /** The unit of the text now, or the removed unit, each unit is drawn for. */
+  keys: readonly UnitKey[];
+  /** The scale it is drawn at: its fit with the line ends it keeps, under {@link Txt.autoSize}. */
+  scale: number;
+  /** The units of the current text it shows, whose lines it keeps once typed. */
+  target: readonly ContentUnit<TxtPiece>[];
+  /** The first edit only appends, so the target is drawn with each unit revealed. */
+  appends: boolean;
+  /** The text differs from the source of the newest edit. */
+  started: boolean;
+};
+
+/** A layout that places every unit at the origin, for a pose read only for what it reveals. */
+const StillLayout: ContentLayout = {
+  size: Vector2.zero,
+  caret: () => Vector2.zero,
+  position: () => Vector2.zero,
+};
+
+/** A text laid out against the box drawn now. */
+type DrawnText = {
+  paragraph: OwnedParagraph | null;
+  placed: PlacedParagraph | null;
+  /** Its layout from the block's top left, which only a new placement or size rebuilds. */
+  block: TxtLayout;
+  layout: TxtLayout;
+};
+
+/** One run of text to paint and the unit an edit draws it for. */
+type TextStroke = {
+  text: string;
+  pen: Vector2;
+  font: string;
+  letterSpacing: string;
+  style: RunPaint;
+  pose: UnitPose | null;
+  range: readonly [number, number] | null;
+  /** Where the boundary before a character offset of `text` is drawn, from `pen`. */
+  edge: (offset: number) => number;
+};
 
 /** How far a clip for part of a glyph run reaches above and below its baseline. */
 const ClipReach = 1e4;
@@ -338,6 +456,11 @@ function shownWindow(
     clamp(0, length, from + reveal[0] * size - start),
     clamp(0, length, from + reveal[1] * size - start),
   ];
+}
+
+/** The paragraph offset of the first character `call` draws; a hyphen draws the one before its break. */
+function callStart(call: PaintCall): number {
+  return call.hyphen ? call.start - 1 : call.start;
 }
 
 /** `offset`, moved back off the low half of a surrogate pair. */
@@ -373,6 +496,8 @@ type PlaceRequest = {
   textAlign: CanvasTextAlign | 'justify';
   direction: TextDirection;
   verticalAlign: 'top' | 'middle' | 'bottom';
+  /** Where the first lines end, in order. */
+  forcedLineEnds?: readonly ParagraphCursor[];
 };
 
 const LAYOUT_CACHE_SIZE = 6;
@@ -454,10 +579,6 @@ function ellipseOutline(size: Vector2): Vector2[] {
 /** Nested nodes already warned that their sizing props do nothing. */
 const WarnedSizing = new WeakSet<Txt>();
 
-function sameKey(a: readonly unknown[], b: readonly unknown[]): boolean {
-  return a.length === b.length && a.every((value, i) => value === b[i]);
-}
-
 /**
  * A paragraph of text. A nested `Txt` is a span of its root's paragraph.
  *
@@ -509,8 +630,12 @@ export class Txt extends Shape {
    */
   public static defaultTransitions: TxtTransitions = DefaultTxtTransitions;
 
-  /** How every text node plans an edit that diffs, unless a node or an edit says otherwise. */
-  public static defaultDiffer: EditDiffer = DefaultEditDiffer;
+  /**
+   * How every text node plans an edit that diffs, unless a node or an edit
+   * says otherwise: a kept run of fewer than three words between two changes
+   * is replaced with them.
+   */
+  public static defaultDiffer: EditDiffer = editDiffer({minKeptWords: 3});
 
   /**
    * The text of this node and of its spans; edit offsets count UTF-16 units of this node's own text.
@@ -537,6 +662,15 @@ export class Txt extends Shape {
   @initial(() => Txt.defaultDiffer)
   @signal()
   declare public readonly differ: SimpleSignal<EditDiffer, this>;
+
+  /** @internal The transitions of a whole-text tween: typed under the built-in default, else the class transitions, under those of the node. */
+  public textTweenTransitions(): TxtTransitions {
+    const base =
+      Txt.defaultTransitions === DefaultTxtTransitions
+        ? TypedTransitions
+        : Txt.defaultTransitions;
+    return {...base, ...this.transitions()};
+  }
 
   /** The transitions this node uses, over the class defaults. */
   @computed()
@@ -566,29 +700,200 @@ export class Txt extends Shape {
     return leaves;
   }
 
-  /** @internal Where the units of this root's text are drawn. */
+  /** @internal Where the units of this root's text are laid out now, from the top left of its block. */
   public layoutText(units: readonly ContentUnit<TxtPiece>[]): TxtLayout {
-    const origin = this.blockOrigin();
-    if (units === this.text.context.units()) {
-      return this.placedTextLayout().at(origin);
+    return this.drawnText(units).block;
+  }
+
+  /** A text of this root laid out by the one layout of the node, against the box drawn now. */
+  private drawnText(units: readonly ContentUnit<TxtPiece>[]): DrawnText {
+    const texts = this.drawnTexts();
+    let found = texts.get(units);
+    if (!found) {
+      found =
+        units === this.text.context.units() &&
+        this.drawnScale() === this.effectiveScale()
+          ? this.drawn(
+              this.paragraph(),
+              this.placement(),
+              this.placedTextLayout(),
+            )
+          : this.layOut(units, this.paragraphOf(units));
+      texts.set(units, found);
     }
+    return found;
+  }
+
+  private layOut(
+    units: readonly ContentUnit<TxtPiece>[],
+    paragraph: OwnedParagraph | null,
+    forcedLineEnds: readonly ParagraphCursor[] = [],
+  ): DrawnText {
+    const placed = this.placeWith(paragraph, {
+      ...this.placeRequest(),
+      forcedLineEnds,
+    });
+    return this.drawn(
+      paragraph,
+      placed,
+      this.textLayoutOf(units, paragraph, placed),
+    );
+  }
+
+  private drawn(
+    paragraph: OwnedParagraph | null,
+    placed: PlacedParagraph | null,
+    block: TxtLayout,
+  ): DrawnText {
+    return {
+      paragraph,
+      placed,
+      block,
+      layout: block.at(this.blockOrigin()),
+    };
+  }
+
+  /** The texts laid out against the box drawn now, by their units. */
+  @computed()
+  private drawnTexts(): TextCache<DrawnText> {
+    this.placement();
+    this.blockOrigin();
+    this.drawnScale();
+    return new RecentCache(TextCacheLimit);
+  }
+
+  /** The motion key of the scale {@link autoSize} fits the text at, which glides as a point. */
+  private readonly fitKey = createUnitKey();
+
+  /** The layout of each placement from the block's top left, for the units and size it was laid out with. */
+  private readonly blockLayouts = new WeakMap<PlacedParagraph, TxtLayout>();
+
+  /** The scale every text of a frame is drawn at: the fit of the text, gliding while edits change it. */
+  @computed()
+  private drawnScale(): number {
+    const scale = this.fitScaleOf(
+      this.text.context.units(),
+      this.drawnFitBox(),
+    );
+    const motion = this.text.context.motion;
+    if (!this.fitBox() || !motion.entries.has(this.fitKey)) return scale;
+    return motion.pose(
+      this.fitKey,
+      restPose(new Vector2(scale, 0)),
+      this.resolvedTransitions(),
+      units => ({
+        size: Vector2.zero,
+        caret: () => Vector2.zero,
+        position: () => undefined,
+        pivots: () => this.fitPivot(units),
+      }),
+    ).position.x;
+  }
+
+  /** The scale `units` fit at, keyed as a point for the motion. */
+  private fitPivot(
+    units: readonly ContentUnit<TxtPiece>[],
+  ): Map<UnitKey, Vector2> {
+    return this.fitBox()
+      ? new Map([
+          [
+            this.fitKey,
+            new Vector2(this.fitScaleOf(units, this.drawnFitBox()), 0),
+          ],
+        ])
+      : new Map();
+  }
+
+  /** The box inside the padding drawn now, when {@link autoSize} fits the text. */
+  private drawnFitBox(): Vector2 | null {
+    return this.fitBox() && super.computedSize().sub(this.paddingTotal());
+  }
+
+  /** The scale `units` fit `box` at. */
+  private fitScaleOf(
+    units: readonly ContentUnit<TxtPiece>[],
+    box: Vector2 | null,
+  ): number {
+    const set = this.fitBox();
+    if (!box || !set) return this.effectiveScale();
+    if (units === this.text.context.units() && box.exactlyEquals(set)) {
+      return this.effectiveScale();
+    }
+    const fits = this.fits();
+    const found = fits.get(units);
+    if (found?.box.exactlyEquals(box)) return found.scale;
     const leaves = this.textLeaves();
     const texts = leafTexts(leaves, units);
-    const textOf: LeafText = leaf => texts[leaves.indexOf(leaf)] ?? '';
-    const runs = this.runsWithScale(this.scaleWithText(textOf), textOf);
-    const paragraph =
-      runs.length > 0 && this.measurementContext()
-        ? this.paragraphOfRuns(runs)
-        : null;
-    return this.textLayoutOf(
-      units,
-      paragraph,
-      this.placeWith(paragraph, {
-        ...this.placeRequest(),
-        maxWidth: this.effectiveMaxWidth(),
-      }),
-      origin,
+    const scale = this.scaleWithText(
+      leaf => texts[leaves.indexOf(leaf)] ?? '',
+      box,
     );
+    fits.set(units, {box, scale});
+    return scale;
+  }
+
+  /** The scales texts fit a box at, by their units. */
+  @computed()
+  private fits(): TextCache<{box: Vector2; scale: number}> {
+    this.effectiveScale();
+    return new RecentCache(TextCacheLimit);
+  }
+
+  /** The prepared paragraph of `units` at `scale`. */
+  private paragraphOf(
+    units: readonly ContentUnit<TxtPiece>[],
+    scale = this.drawnScale(),
+  ): OwnedParagraph | null {
+    if (
+      units === this.text.context.units() &&
+      scale === this.effectiveScale()
+    ) {
+      return this.paragraph();
+    }
+    const paragraphs = this.paragraphs();
+    const found = paragraphs.get(units);
+    if (found?.scale === scale) return found.paragraph;
+    const leaves = this.textLeaves();
+    const texts = leafTexts(leaves, units);
+    const paragraph = this.paragraphWithScale(
+      scale,
+      leaf => texts[leaves.indexOf(leaf)] ?? '',
+    );
+    paragraphs.set(units, {scale, paragraph});
+    return paragraph;
+  }
+
+  /** The paragraphs of texts other than the current one, by their units. */
+  @computed()
+  private paragraphs(): TextCache<{
+    scale: number;
+    paragraph: OwnedParagraph | null;
+  }> {
+    this.paragraph();
+    return new RecentCache(TextCacheLimit);
+  }
+
+  /** The box `units` take when they wrap at `maxWidth`. */
+  private naturalLayout(maxWidth: number): LayoutOf<TxtPiece> {
+    return units => ({
+      size: this.naturalSize(this.paragraphOf(units), maxWidth),
+      caret: () => Vector2.zero,
+      position: () => undefined,
+    });
+  }
+
+  /** The box `paragraph` takes when it wraps at `maxWidth`, broken at `forcedLineEnds` too. */
+  private naturalSize(
+    paragraph: OwnedParagraph | null,
+    maxWidth: number,
+    forcedLineEnds: readonly ParagraphCursor[] = [],
+  ): Vector2 {
+    const placed = this.placeWith(paragraph, {
+      ...this.naturalRequest(),
+      maxWidth,
+      forcedLineEnds,
+    });
+    return placed ? new Vector2(placed.width, placed.height) : Vector2.zero;
   }
 
   /** The layout of the text as it is placed now, from the block's top left. */
@@ -598,7 +903,6 @@ export class Txt extends Shape {
       this.text.context.units(),
       this.paragraph(),
       this.placement(),
-      Vector2.zero,
     );
   }
 
@@ -606,27 +910,25 @@ export class Txt extends Shape {
     units: readonly ContentUnit<TxtPiece>[],
     paragraph: OwnedParagraph | null,
     placed: PlacedParagraph | null,
-    origin: Vector2,
   ): TxtLayout {
-    const natural =
-      paragraph &&
-      this.placeWith(paragraph, {
-        ...this.naturalRequest(),
-        maxWidth: this.effectiveMaxWidth(),
-      });
-    return new TxtLayout(
+    const size = this.naturalSize(paragraph, this.layoutWrapWidth());
+    const found = placed && this.blockLayouts.get(placed);
+    if (found?.laysOut(units, size)) return found;
+    const layout = new TxtLayout(
       units,
       paragraph?.runs ?? [],
       paragraph?.content ?? null,
-      paragraph?.items ?? null,
       placed,
-      origin,
-      natural ? new Vector2(natural.width, natural.height) : Vector2.zero,
-      {
-        pivots: at => this.pivotsOf(this.extentsOf(paragraph, placed, at)),
-        matrix: node => this.relativeMatrix(node),
-      },
+      Vector2.zero,
+      size,
+      at =>
+        new Map([
+          ...this.pivotsOf(this.extentsOf(paragraph, placed, at)),
+          ...this.fitPivot(units),
+        ]),
     );
+    if (placed) this.blockLayouts.set(placed, layout);
+    return layout;
   }
 
   /**
@@ -1005,8 +1307,7 @@ export class Txt extends Shape {
   }
 
   /** {@link effectiveFontSize} for the text `textOf` gives each leaf. */
-  private fontSizeWithText(textOf: LeafText): number {
-    const box = this.fitBox();
+  private fontSizeWithText(textOf: LeafText, box = this.fitBox()): number {
     if (!box) return this.fontSize();
     this.readSettledPass();
     return this.fitSizeWithText(box.x, box.y, textOf);
@@ -1027,9 +1328,9 @@ export class Txt extends Shape {
     return this.scaleOf(this.effectiveFontSize());
   }
 
-  /** {@link effectiveScale} for the text `textOf` gives each leaf. */
-  private scaleWithText(textOf: LeafText): number {
-    return this.scaleOf(this.fontSizeWithText(textOf));
+  /** {@link effectiveScale} for the text `textOf` gives each leaf, fit to `box`. */
+  private scaleWithText(textOf: LeafText, box: Vector2): number {
+    return this.scaleOf(this.fontSizeWithText(textOf, box));
   }
 
   /** How much a root size of `size` scales every font size of the tree. */
@@ -1114,6 +1415,7 @@ export class Txt extends Shape {
     fontsVersion();
     textLocaleVersion();
     const onPath = this.textPath() !== null;
+    const dropped = this.droppedObjects();
     const runs: TxtRun[] = [];
 
     const collect = (node: Node, owner: Txt) => {
@@ -1133,7 +1435,7 @@ export class Txt extends Shape {
         for (const child of node.children()) {
           collect(child, node);
         }
-      } else if (node instanceof Layout) {
+      } else if (node instanceof Layout && !dropped.has(node)) {
         const style = Txt.runStyleOf(owner, scale, null);
         runs.push({
           kind: 'object',
@@ -1578,11 +1880,17 @@ export class Txt extends Shape {
     paragraph: OwnedParagraph,
     maxWidth: number,
     textWrap = this.textWrap() !== false,
+    forcedLineEnds: readonly ParagraphCursor[] = [],
   ): BrokenParagraph {
     const exclusions = this.readableExclusions();
     const key: unknown[] = [
       maxWidth,
       textWrap,
+      forcedLineEnds
+        .map(
+          ({segmentIndex, graphemeIndex}) => `${segmentIndex}:${graphemeIndex}`,
+        )
+        .join(),
       this.wrapMode(),
       this.overflowWrap(),
       this.textAlign() === 'justify',
@@ -1601,8 +1909,14 @@ export class Txt extends Shape {
     }
 
     const broken = converge
-      ? this.breakConverged(paragraph, maxWidth, exclusions, textWrap)
-      : this.breakAround(paragraph, maxWidth, [], textWrap);
+      ? this.breakConverged(
+          paragraph,
+          maxWidth,
+          exclusions,
+          textWrap,
+          forcedLineEnds,
+        )
+      : this.breakAround(paragraph, maxWidth, [], textWrap, forcedLineEnds);
     paragraph.broken.unshift({key, broken});
     paragraph.broken.length = Math.min(
       paragraph.broken.length,
@@ -1616,6 +1930,7 @@ export class Txt extends Shape {
     maxWidth: number,
     exclusions: readonly TextShapeExclusion[],
     textWrap: boolean,
+    forcedLineEnds: readonly ParagraphCursor[],
   ): BrokenParagraph {
     const overflowWrap = this.overflowWrap();
     if (this.wrapMode() === 'knuth-plass' && Number.isFinite(maxWidth)) {
@@ -1627,6 +1942,7 @@ export class Txt extends Shape {
         exclusions,
         vertical: paragraph.vertical,
         inkFit: true,
+        forcedLineEnds,
       });
     }
     return breakParagraph(paragraph.items, {
@@ -1636,6 +1952,7 @@ export class Txt extends Shape {
       exclusions,
       vertical: paragraph.vertical,
       inkFit: true,
+      forcedLineEnds,
     });
   }
 
@@ -1645,6 +1962,7 @@ export class Txt extends Shape {
     maxWidth: number,
     exclusions: readonly TextExclusion[],
     textWrap: boolean,
+    forcedLineEnds: readonly ParagraphCursor[],
   ): BrokenParagraph {
     const declaredHeight = this.height.context.getter();
     const declaredMin = this.minHeight.context.getter();
@@ -1656,6 +1974,7 @@ export class Txt extends Shape {
         maxWidth,
         this.blockExclusions(exclusions, new Vector2(maxWidth, at)),
         textWrap,
+        forcedLineEnds,
       );
 
     if (typeof declaredHeight === 'number') {
@@ -1706,7 +2025,12 @@ export class Txt extends Shape {
   ): PlacedParagraph | null {
     if (!paragraph) return null;
 
-    const broken = this.breakAt(paragraph, request.maxWidth, request.textWrap);
+    const broken = this.breakAt(
+      paragraph,
+      request.maxWidth,
+      request.textWrap,
+      request.forcedLineEnds,
+    );
     const aligned = Txt.resolvedAlign(request.textAlign, request.direction);
     // A leading-edge line ignores the block width, and a top-aligned block
     // ignores its height, so the node size and the paint share one placement.
@@ -1786,7 +2110,13 @@ export class Txt extends Shape {
    */
   @computed()
   private placement(): PlacedParagraph | null {
-    return this.placeWith(this.paragraph(), this.placeRequest());
+    return this.placeWith(this.drawnParagraph(), this.placeRequest());
+  }
+
+  /** {@link paragraph} at the scale the frame draws, which a layout transition of {@link autoSize} changes. */
+  @computed()
+  private drawnParagraph(): OwnedParagraph | null {
+    return this.paragraphOf(this.text.context.units());
   }
 
   /** A request for the placement against the node's own box. */
@@ -2160,29 +2490,38 @@ export class Txt extends Shape {
     const placed = this.placeNaturally(effectiveMax, this.textWrap() !== false);
     this.measuredExclusionKey = this.exclusionKey();
     if (!placed) return {width: 0, height: 0};
-    const box = this.textBox(new Vector2(placed.width, placed.height));
+    const box = this.textBox(
+      new Vector2(placed.width, placed.height),
+      effectiveMax,
+    );
     const measured = widthMode === MeasureMode.Exactly ? width : box.x;
     this.measuredWidths.unshift({width: measured, maxWidth: effectiveMax});
     this.measuredWidths.length = Math.min(this.measuredWidths.length, 4);
     return {width: measured, height: box.y};
   }
 
-  /** The box the text edits in flight draw, from the box it measures. */
-  private textBox(measured: Vector2): Vector2 {
+  /** The box the text edits in flight draw, from the box it measures when it wraps at `maxWidth`. */
+  private textBox(measured: Vector2, maxWidth: number): Vector2 {
+    const typed = this.typedText();
+    if (typed && !typed.appends) return this.typedSize(typed, maxWidth);
     const motion = this.text.context.motion;
     if (!motion.entries.has(ContentBoxKey)) return measured;
     return motion.pose(
       ContentBoxKey,
       restPose(measured),
       this.resolvedTransitions(),
+      this.naturalLayout(maxWidth),
     ).position;
   }
 
   /** What the box of the text edits in flight depends on. */
   private textBoxKey(): unknown[] {
-    return this.text.context.motion.entries
-      .entries(ContentBoxKey)
-      .flatMap(entry => [entry, entry.progress()]);
+    return [
+      this.typedText()?.units,
+      ...this.text.context.motion.entries
+        .entries(ContentBoxKey)
+        .flatMap(entry => [entry, entry.progress()]),
+    ];
   }
 
   /** Mark this node dirty when its exclusion geometry has moved. */
@@ -2260,16 +2599,127 @@ export class Txt extends Shape {
     return this.parentTxt()?.rootTxt() ?? this;
   }
 
+  /** @internal The inline objects of this node and its spans. */
+  public inlineObjects(): Layout[] {
+    return this.children().flatMap(child =>
+      child instanceof Txt
+        ? child.inlineObjects()
+        : child instanceof Layout
+          ? [child]
+          : [],
+    );
+  }
+
+  /** The offset in the text of `units` before which each inline object sits. */
+  private objectSlots(
+    units: readonly ContentUnit<TxtPiece>[],
+  ): Map<Node, number> {
+    const leaves = this.textLeaves();
+    const texts = leafTexts(leaves, units);
+    const slots = new Map<Node, number>();
+    let at = 0;
+    const collect = (node: Node) => {
+      if (node instanceof TxtLeaf) at += texts[leaves.indexOf(node)].length;
+      else if (node instanceof Txt) node.children().forEach(collect);
+      else slots.set(node, at);
+    };
+    this.children().forEach(collect);
+    return slots;
+  }
+
+  /** The inline objects in text a typed whole-text tween replaces, once its front has passed their slot. */
+  @computed()
+  private droppedObjects(): ReadonlySet<Node> {
+    const {motion} = this.text.context;
+    const transitions = this.resolvedTransitions();
+    const dropped = new Set<Node>();
+    for (const edit of motion.edits.entries('edits')) {
+      const removed = this.text.context.removedBy(edit.progress);
+      const [replacement] = edit.replacements;
+      const layout = {...transitions, ...edit.transitions}.layout;
+      if (
+        removed.length === 0 ||
+        !replacement ||
+        layout?.(edit.shape) !== 'typed'
+      ) {
+        continue;
+      }
+      const slots = this.objectSlots(edit.source);
+      const {front, grows} = typedFront(
+        {
+          offset: 0,
+          removed: replacement.to - replacement.from,
+          inserted: replacement.length,
+          lead: replacement.from,
+          trail: joinText(TxtPieces, edit.source).length - replacement.to,
+        },
+        edit.progress(),
+      );
+      for (const object of removed) {
+        const slot = slots.get(object);
+        if (
+          slot === undefined ||
+          slot < replacement.from ||
+          slot >= replacement.to
+        ) {
+          continue;
+        }
+        const at = slot - replacement.from;
+        if (grows ? front > at : front <= at) dropped.add(object);
+      }
+    }
+    return dropped;
+  }
+
+  /** The pose of each inline object an edit moves: that of the unit that holds its slot. */
+  @computed()
+  private objectPoses(): ReadonlyMap<Node, {rest: Vector2; pose: UnitPose}> {
+    const poses = new Map<Node, {rest: Vector2; pose: UnitPose}>();
+    if (this.text.context.motion.entries.size() === 0) return poses;
+    for (const [object, slot] of this.objectSlots(this.text.context.units())) {
+      const posed = this.offsetPose(slot);
+      if (posed) poses.set(object, posed);
+    }
+    return poses;
+  }
+
+  protected override drawChildren(context: CanvasRenderingContext2D) {
+    const root = this.rootTxt();
+    const dropped = root.droppedObjects();
+    const poses = root.objectPoses();
+    for (const child of this.sortedChildren()) {
+      if (dropped.has(child)) continue;
+      const posed = poses.get(child);
+      if (!posed) {
+        child.render(context);
+        continue;
+      }
+      const {rest, pose} = posed;
+      if (pose.opacity <= 0) continue;
+      const at = child.position();
+      const to = pose.position.add(at.sub(rest).scale(pose.scale));
+      context.save();
+      context.globalAlpha *= pose.opacity;
+      context.translate(to.x, to.y);
+      context.scale(pose.scale, pose.scale);
+      context.translate(-at.x, -at.y);
+      child.render(context);
+      context.restore();
+    }
+  }
+
   /** Position of an inline child, from its laid-out slot in the root. */
   protected inlinePositionOf(child: Layout): Vector2 {
     const root = this.rootTxt();
-    const paragraph = root.paragraph();
+    const typed = root.typedLayout();
+    const paragraph = typed ? typed.paragraph : root.drawnParagraph();
     if (!paragraph) return Vector2.zero;
     const object = paragraph.content.objects.find(one => one.owner === child);
     if (!object) return Vector2.zero;
 
     const origin = root.blockOrigin();
-    for (const line of root.positionedLines()) {
+    const lines = typed ? (typed.placed?.lines ?? []) : root.positionedLines();
+    for (const line of lines) {
       for (const piece of line.pieces) {
         if (piece.sourceStart !== object.at) continue;
         return origin.add(new Vector2(piece.center, line.middle));
@@ -2284,7 +2734,7 @@ export class Txt extends Shape {
    */
   @computed()
   private paintPlan(): PlannedPaint[] {
-    const paragraph = this.paragraph();
+    const paragraph = this.drawnParagraph();
     const placed = this.placement();
     if (!paragraph || !placed) return [];
     const build = () =>
@@ -2354,16 +2804,11 @@ export class Txt extends Shape {
       return;
     }
 
-    const moving = this.movingPaint();
-    const plan = moving?.plan ?? this.paintPlan();
-    if (plan.length === 0 && !moving) {
+    const strokes = this.strokes();
+    if (strokes.length === 0) {
       this.drawChildren(context);
       return;
     }
-    const paints = this.runPaints();
-
-    const origin = this.blockOrigin();
-    const poses = moving && this.movingPoses(moving, origin);
 
     context.save();
     this.applyStyle(context);
@@ -2381,15 +2826,16 @@ export class Txt extends Shape {
     let stroke: ReturnType<typeof resolve> | null = null;
     let lineWidth: number | null = null;
 
-    const paint = (
-      text: string,
-      pen: Vector2,
-      callFont: string,
-      letterSpacing: string,
-      style: RunPaint,
-      pose: UnitPose | null,
-      range: readonly [number, number] | null = null,
-    ) => {
+    for (const {
+      text,
+      pen,
+      font: callFont,
+      letterSpacing,
+      style,
+      pose,
+      range,
+      edge,
+    } of strokes) {
       if (font !== callFont) {
         font = callFont;
         context.font = font;
@@ -2421,7 +2867,7 @@ export class Txt extends Shape {
       const [start, end] = range ?? [0, text.length];
       const first = codePointStart(text, Math.floor(start));
       const last = codePointStart(text, Math.ceil(end));
-      if (last <= first) return;
+      if (last <= first) continue;
       const whole = first === 0 && last === text.length;
       const shownText = whole ? text : text.slice(first, last);
       const {matrix} = style;
@@ -2446,26 +2892,14 @@ export class Txt extends Shape {
         y = 0;
       }
       const clipped = start % 1 !== 0 || end % 1 !== 0;
-      if (!whole) {
-        const at = (offset: number) => {
-          const index = Math.floor(offset);
-          const before = context.measureText(text.slice(0, index)).width;
-          return offset === index
-            ? before
-            : before +
-                (offset - index) *
-                  (context.measureText(text.slice(0, index + 1)).width -
-                    before);
-        };
-        if (clipped) {
-          const left = at(start);
-          context.save();
-          context.beginPath();
-          context.rect(x + left, y - ClipReach, at(end) - left, 2 * ClipReach);
-          context.clip();
-        }
-        x += at(first);
+      if (clipped) {
+        const [left, right] = [edge(start), edge(end)].sort((a, b) => a - b);
+        context.save();
+        context.beginPath();
+        context.rect(x + left, y - ClipReach, right - left, 2 * ClipReach);
+        context.clip();
       }
+      if (!whole) x += Math.min(edge(first), edge(last));
       if (style.lineWidth <= 0) {
         context.fillText(shownText, x, y);
       } else if (style.strokeFirst) {
@@ -2475,72 +2909,103 @@ export class Txt extends Shape {
         context.fillText(shownText, x, y);
         context.strokeText(shownText, x, y);
       }
-      if (clipped && !whole) context.restore();
+      if (clipped) context.restore();
       if (scaled) context.restore();
       if (matrix) context.restore();
-    };
-
-    for (const {call, owner, letterSpacing, unit} of plan) {
-      const rest = origin.add(
-        new Vector2(call.anchor.penX, call.line.baseline),
-      );
-      const posed = unit === undefined ? undefined : poses?.[unit];
-      if (posed && posed.pose.opacity <= 0) continue;
-      const span = unit === undefined ? undefined : moving?.units[unit];
-      paint(
-        call.anchor.text,
-        posed
-          ? posed.pose.position.add(
-              rest.sub(posed.rest).scale(posed.pose.scale),
-            )
-          : rest,
-        call.anchor.metrics.font,
-        letterSpacing,
-        paints[owner],
-        posed?.pose ?? null,
-        posed &&
-          span &&
-          shownWindow(
-            posed.pose.reveal,
-            span.from,
-            span.to,
-            call.hyphen ? call.start - 1 : call.start,
-            call.anchor.text.length,
-          ),
-      );
-    }
-
-    if (moving) {
-      const motion = this.text.context.motion;
-      const transitions = this.resolvedTransitions();
-      const layout = this.placedTextLayout().at(origin);
-      for (const [key, ghost] of motion.ghosts()) {
-        const pose = motion.pose(
-          key,
-          motion.ghostRest(ghost, layout),
-          transitions,
-        );
-        if (pose.opacity <= 0) continue;
-        const {parts} = ghost.snapshot;
-        const length = parts.reduce((sum, part) => sum + part.text.length, 0);
-        let at = 0;
-        for (const part of parts) {
-          paint(
-            part.text,
-            pose.position.add(part.offset.scale(pose.scale)),
-            part.run.font,
-            `${part.run.letterSpacing}px`,
-            {...this.runPaintOf(part.run.node), matrix: part.matrix},
-            pose,
-            shownWindow(pose.reveal, 0, length, at, part.text.length),
-          );
-          at += part.text.length;
-        }
-      }
     }
 
     context.restore();
     this.drawChildren(context);
+  }
+
+  /** Every run of text the frame paints: the text the edits type, or each text placed and posed. */
+  private strokes(): TextStroke[] {
+    const typed = this.typedText();
+    if (typed && !typed.appends) return this.typedStrokes(typed);
+    const moving = this.movingPaint();
+    const plan = moving?.plan ?? this.paintPlan();
+    if (plan.length === 0) return moving ? this.ghostStrokes() : [];
+    const paints = this.runPaints();
+    const layout = moving
+      ? this.drawnText(this.text.context.units()).layout
+      : this.placedTextLayout().at(this.blockOrigin());
+    const poses = moving && this.movingPoses(moving);
+    const strokes: TextStroke[] = [];
+    for (const paint of plan) {
+      const {unit} = paint;
+      const posed =
+        unit === undefined || !moving
+          ? null
+          : (this.fragmentPose(moving.units[unit], paint.call, layout) ??
+            poses?.[unit] ??
+            null);
+      if (posed && posed.pose.opacity <= 0) continue;
+      const span = unit === undefined ? undefined : moving?.units[unit];
+      strokes.push(
+        Txt.strokeOf(paint, layout, paints[paint.owner], posed, span),
+      );
+    }
+    if (moving) strokes.push(...this.ghostStrokes());
+    return strokes;
+  }
+
+  /** The stroke of `paint` placed by `layout`, moved from `rest` to `pose` and cut to what it reveals of `span`. */
+  private static strokeOf(
+    {call, letterSpacing}: PlannedPaint,
+    layout: TxtLayout,
+    style: RunPaint,
+    posed: {rest: Vector2; pose: UnitPose} | null = null,
+    span?: {from: number; to: number},
+  ): TextStroke {
+    const pen = layout.origin.add(
+      new Vector2(call.anchor.penX, call.line.baseline),
+    );
+    return {
+      text: call.anchor.text,
+      pen: posed
+        ? posed.pose.position.add(pen.sub(posed.rest).scale(posed.pose.scale))
+        : pen,
+      font: call.anchor.metrics.font,
+      letterSpacing,
+      style,
+      pose: posed?.pose ?? null,
+      range:
+        posed && span
+          ? shownWindow(
+              posed.pose.reveal,
+              span.from,
+              span.to,
+              callStart(call),
+              call.anchor.text.length,
+            )
+          : null,
+      edge: Txt.edgeOf(layout, call, pen.x),
+    };
+  }
+
+  /** Where each character boundary of `call` is drawn, from its pen at `pen`. */
+  private static edgeOf(
+    layout: TxtLayout,
+    call: PaintCall,
+    pen: number,
+  ): (offset: number) => number {
+    if (call.hyphen) return offset => (offset > 0 ? call.anchor.advance : 0);
+    const {length} = call.anchor.text;
+    const first = layout.paragraphEdge(call.start) - pen;
+    // The edge after the last character can be where the next line starts.
+    const last =
+      Math.abs(first) < Math.abs(first - call.anchor.advance)
+        ? call.anchor.advance
+        : 0;
+    const at = (index: number) =>
+      index >= length ? last : layout.paragraphEdge(call.start + index) - pen;
+    return offset => {
+      const index = Math.floor(offset);
+      const before = at(index);
+      return offset === index
+        ? before
+        : before + (offset - index) * (at(index + 1) - before);
+    };
   }
 
   /** The paint plan cut at the units edits move, or `null` with no edit in flight. */
@@ -2548,71 +3013,453 @@ export class Txt extends Shape {
   private movingPaint(): MovingPaint | null {
     const motion = this.text.context.motion;
     if (motion.entries.size() === 0) return null;
-    const paragraph = this.paragraph();
-    const placed = this.placement();
+    const units = this.text.context.units();
+    const drawn = this.drawnText(units);
+    const {paragraph, placed, layout} = drawn;
     if (!paragraph || !placed) return {plan: [], units: []};
 
     const keys = new Set(motion.entries.keys());
-    const layout = this.placedTextLayout();
-    const units: MovingUnit[] = [];
+    const moving: MovingUnit[] = [];
     let offset = 0;
-    for (const {key, piece} of this.text.context.units()) {
+    for (const {key, piece} of units) {
       const end = offset + piece.text.length;
       if (keys.has(key)) {
         const from = layout.paragraphOffset(offset);
         const to = layout.paragraphOffset(end);
-        if (to > from) units.push({key, from, to, rest: layout.caret(offset)});
+        if (to > from) {
+          moving.push({key, from, to, offset, rest: layout.caret(offset)});
+        }
       }
       offset = end;
     }
-
-    const seams = [
-      ...new Set([
-        ...paragraph.seams,
-        ...units.flatMap(({from, to}) => [from, to]),
-      ]),
-    ].sort((a, b) => a - b);
     const unitOf = (call: PaintCall) => {
-      const at = call.hyphen ? call.start - 1 : call.start;
+      const at = callStart(call);
       let low = 0;
-      let high = units.length - 1;
+      let high = moving.length - 1;
       while (low < high) {
         const middle = (low + high + 1) >> 1;
-        if (units[middle].from <= at) low = middle;
+        if (moving[middle].from <= at) low = middle;
         else high = middle - 1;
       }
-      const found = units[low];
+      const found = moving[low];
       return found && found.from <= at && at < found.to ? low : undefined;
     };
     return {
-      units,
-      plan: paintCalls(paragraph.items, placed, paragraph.metrics, seams).map(
-        call => ({
-          call,
-          owner: Txt.paintOwnerOf(
-            paragraph,
-            call.anchor.text,
-            call.start,
-            call.hyphen,
-          ),
-          letterSpacing: `${call.anchor.metrics.letterSpacing}px`,
-          unit: unitOf(call),
-        }),
+      units: moving,
+      plan: this.cutPlan(
+        paragraph,
+        placed,
+        moving.flatMap(({from, to}) => [from, to]),
+      ).map(paint => ({...paint, unit: unitOf(paint.call)})),
+    };
+  }
+
+  /** The paint calls of `placed`, cut at `seams` too. */
+  private static plannedPaints(
+    paragraph: OwnedParagraph,
+    placed: PlacedParagraph,
+    seams: readonly number[],
+  ): PlannedPaint[] {
+    const cuts = [...new Set([...paragraph.seams, ...seams])].sort(
+      (a, b) => a - b,
+    );
+    return paintCalls(paragraph.items, placed, paragraph.metrics, cuts).map(
+      call => ({
+        call,
+        owner: Txt.paintOwnerOf(
+          paragraph,
+          call.anchor.text,
+          call.start,
+          call.hyphen,
+        ),
+        letterSpacing: `${call.anchor.metrics.letterSpacing}px`,
+      }),
+    );
+  }
+
+  /** How a paint call that starts inside its unit, on a later line, is drawn: from its own place in each layout. */
+  private fragmentPose(
+    unit: MovingUnit,
+    call: PaintCall,
+    layout: TxtLayout,
+  ): {rest: Vector2; pose: UnitPose} | null {
+    const within = callStart(call) - unit.from;
+    if (within <= 0) return null;
+    const rest = layout.caret(unit.offset + within);
+    return {
+      rest,
+      pose: this.text.context.motion.pose(
+        unit.key,
+        restPose(rest),
+        this.resolvedTransitions(),
+        undefined,
+        within,
       ),
     };
   }
 
   /** How each unit an edit moves is drawn now. */
-  private movingPoses(
-    moving: MovingPaint,
-    origin: Vector2,
-  ): {rest: Vector2; pose: UnitPose}[] {
+  private movingPoses(moving: MovingPaint): {rest: Vector2; pose: UnitPose}[] {
     const motion = this.text.context.motion;
     const transitions = this.resolvedTransitions();
-    return moving.units.map(({key, rest}) => {
-      const at = origin.add(rest);
-      return {rest: at, pose: motion.pose(key, restPose(at), transitions)};
+    return moving.units.map(({key, rest}) => ({
+      rest,
+      pose: motion.pose(key, restPose(rest), transitions),
+    }));
+  }
+
+  /** How the unit of the current text that holds `offset` is drawn now, or `null` unless edits move the units in place. */
+  private offsetPose(offset: number): {rest: Vector2; pose: UnitPose} | null {
+    const motion = this.text.context.motion;
+    const typed = this.typedText();
+    if (motion.entries.size() === 0 || (typed && !typed.appends)) return null;
+    const units = this.text.context.units();
+    const {layout} = this.drawnText(units);
+    let start = 0;
+    for (const [index, {key, piece}] of units.entries()) {
+      const end = start + piece.text.length;
+      if (offset < end || index === units.length - 1) {
+        const rest = layout.caret(start);
+        return {
+          rest,
+          pose: motion.pose(key, restPose(rest), this.resolvedTransitions()),
+        };
+      }
+      start = end;
+    }
+    return null;
+  }
+
+  /** The text edits removed, each drawn where the layout of its own source places it. */
+  private ghostStrokes(): TextStroke[] {
+    const motion = this.text.context.motion;
+    const transitions = this.resolvedTransitions();
+    const sources = new Map<
+      readonly ContentUnit<TxtPiece>[],
+      [UnitKey, TxtGhost][]
+    >();
+    for (const [key, {snapshot}] of motion.ghosts()) {
+      const ghosts = sources.get(snapshot.units);
+      if (ghosts) ghosts.push([key, snapshot]);
+      else sources.set(snapshot.units, [[key, snapshot]]);
+    }
+    const strokes: TextStroke[] = [];
+    for (const [units, ghosts] of sources) {
+      const {paragraph, placed, layout} = this.drawnText(units);
+      if (!paragraph || !placed) continue;
+      const ranges = ghosts.map(([key, {from, to}]) => ({
+        key,
+        rest: layout.caret(from),
+        start: layout.paragraphOffset(from),
+        end: layout.paragraphOffset(to),
+      }));
+      const plan = this.cutPlan(
+        paragraph,
+        placed,
+        ranges.flatMap(({start, end}) => [start, end]),
+      );
+      for (const {key, rest, start, end} of ranges) {
+        const pose = motion.pose(key, restPose(rest), transitions);
+        if (pose.opacity <= 0) continue;
+        for (const paint of plan) {
+          const at = callStart(paint.call);
+          if (at < start || at >= end) continue;
+          strokes.push(
+            Txt.strokeOf(
+              paint,
+              layout,
+              this.ownerPaint(paragraph, paint.owner),
+              {rest, pose},
+              {from: start, to: end},
+            ),
+          );
+        }
+      }
+    }
+    return strokes;
+  }
+
+  /** The text the edits in flight type now, or `null` unless every one of them types. */
+  @computed()
+  private typedText(): TypedText | null {
+    const motion = this.text.context.motion;
+    const edits = motion.edits.entries('edits');
+    if (edits.length === 0) return null;
+    const transitions = this.resolvedTransitions();
+    const types = (edit: (typeof edits)[number]) =>
+      ({...transitions, ...edit.transitions}).layout?.(edit.shape) === 'typed';
+    const [oldest] = edits;
+    if (!types(oldest)) return null;
+
+    const shown = (key: UnitKey, text: string) => {
+      const {reveal, opacity} = motion.pose(
+        key,
+        restPose(Vector2.zero),
+        transitions,
+        () => StillLayout,
+      );
+      const [first, last] =
+        opacity > 0
+          ? reveal.map(share =>
+              codePointStart(text, Math.round(share * text.length)),
+            )
+          : [0, 0];
+      return {first, last, opacity};
+    };
+    const pieces: TypedPiece[] = [];
+    const current = this.text.context.units();
+    const visible: ContentUnit<TxtPiece>[] = [];
+    let offset = 0;
+    for (const unit of current) {
+      const {key, piece} = unit;
+      const {length} = piece.text;
+      const {first, last, opacity} = motion.entries.has(key)
+        ? shown(key, piece.text)
+        : {first: 0, last: length, opacity: 1};
+      if (opacity > 0) visible.push(unit);
+      if (last > first) {
+        pieces.push({
+          at: offset + first,
+          index: 0,
+          leaf: piece.leaf,
+          text: piece.text.slice(first, last),
+          key,
+        });
+      }
+      offset += length;
+    }
+    for (const [key, {snapshot}] of motion.ghosts()) {
+      const {units, from, to} = snapshot;
+      const starts = unitStarts(TxtPieces, units);
+      const index = unitAt(starts, from);
+      const text = units[index].piece.text.slice(
+        from - starts[index],
+        to - starts[index],
+      );
+      const {first, last} = shown(key, text);
+      const removed = edits.findIndex(
+        edit => edit.trips.get(key)?.role === 'leaving',
+      );
+      const change = edits[removed]?.trips.get(key)?.change;
+      if (last <= first || !change) continue;
+      pieces.push({
+        at: Txt.ghostPlace(edits, removed, change, types(edits[removed])),
+        index: change.offset + first,
+        leaf: units[index].piece.leaf,
+        text: text.slice(first, last),
+        key,
+      });
+    }
+    pieces.sort((a, b) => a.at - b.at || a.index - b.index);
+
+    const leaves = this.textLeaves();
+    const signature = pieces
+      .map(({leaf, text}) => `${leaves.indexOf(leaf)}:${text}`)
+      .join('\u0000');
+    const units =
+      this.typedUnits.get(signature) ??
+      pieces.map(({leaf, text}) => ({
+        key: createUnitKey(),
+        piece: {leaf, text},
+      }));
+    this.typedUnits.set(signature, units);
+    const typedOnce = edits[edits.length - 1].source;
+    const shownSignature = visible.map(unit => current.indexOf(unit)).join();
+    const kept = this.typedTargets.get(shownSignature);
+    const target =
+      visible.length === current.length
+        ? current
+        : kept?.current === current
+          ? kept.target
+          : visible;
+    this.typedTargets.set(shownSignature, {current, target});
+    const box = this.fitBox();
+    const typed = {
+      units,
+      target,
+      keys: pieces.map(piece => piece.key),
+      scale: this.fitScaleOf(units, box),
+      appends: oldest.shape.appends,
+      started: joinText(TxtPieces, units) !== joinText(TxtPieces, typedOnce),
+    };
+    return box && typed.started
+      ? {...typed, scale: this.typedFit(typed, box)}
+      : typed;
+  }
+
+  /** The largest scale up to its own fit at which `typed`, kept to the line ends of its target, stays inside `box`. */
+  private typedFit(typed: TypedText, box: Vector2): number {
+    const step = 1 / this.fontSize();
+    const floor = Math.min(typed.scale, this.fitScaleOf(typed.target, box));
+    let scale = typed.scale;
+    while (
+      scale > floor &&
+      this.typedSize({...typed, scale}, box.x).y > box.y
+    ) {
+      scale = Math.max(floor, scale - step);
+    }
+    return scale;
+  }
+
+  /** Where text the edit `removed` took out sits now: before the inserted text a typed front has not passed. */
+  private static ghostPlace<TChange>(
+    edits: readonly ContentEditState<TxtPiece, TChange>[],
+    removed: number,
+    change: UnitChange,
+    typed: boolean,
+  ): number {
+    const edit = edits[removed];
+    const replacement = edit.replacements.findIndex(
+      one => one.from === change.lead,
+    );
+    const passed = typed
+      ? clamp(0, change.inserted, typedFront(change, edit.progress()).front)
+      : 0;
+    let at = (edit.starts[replacement] ?? 0) + passed - 0.5;
+    for (const later of edits.slice(removed + 1)) {
+      let shift = 0;
+      for (const {from, to, length} of later.replacements) {
+        if (at >= to) shift += length - (to - from);
+        else if (at > from) shift += Math.min(at - from, length) - (at - from);
+      }
+      at += shift;
+    }
+    return at;
+  }
+
+  /** The units of the current text each typed text shows, by which units they are. */
+  private readonly typedTargets = new RecentCache<{
+    current: readonly ContentUnit<TxtPiece>[];
+    target: readonly ContentUnit<TxtPiece>[];
+  }>(TextCacheLimit);
+
+  /** The units of each typed text, by its text. */
+  private readonly typedUnits = new RecentCache<
+    readonly ContentUnit<TxtPiece>[]
+  >(TextCacheLimit);
+
+  /** The paint plan of each placement cut at the seams read last. */
+  private readonly cuts = new WeakMap<
+    PlacedParagraph,
+    {seams: readonly number[]; plan: PlannedPaint[]}
+  >();
+
+  /** The line ends of the target a typed text keeps, for lines the sweep has finished, at `maxWidth`. */
+  private typedLineEnds(
+    typed: TypedText,
+    paragraph: OwnedParagraph,
+    maxWidth: number,
+  ): ParagraphCursor[] {
+    if (!typed.started) return [];
+    const kept = this.paragraphOf(typed.target, typed.scale);
+    if (!kept) return [];
+    const ends: ParagraphCursor[] = [];
+    const text = paragraph.content.text;
+    const keptText = kept.content.text;
+    let common = 0;
+    while (
+      common < text.length &&
+      common < keptText.length &&
+      text[common] === keptText[common]
+    ) {
+      common++;
+    }
+    for (const {end} of this.breakAt(kept, maxWidth).lines) {
+      const at = cursorOffset(kept.items, keptText, end);
+      if (at > common) break;
+      const cursor = offsetCursor(paragraph.items, text, at);
+      if (!cursor) break;
+      ends.push(cursor);
+    }
+    return ends;
+  }
+
+  /** The typed text drawn now, or `null` unless the edits in flight lay out a half-typed text. */
+  private typedLayout(): DrawnText | null {
+    const typed = this.typedText();
+    return typed && !typed.appends ? this.typedDrawn(typed) : null;
+  }
+
+  /** The typed text laid out by the one layout of the node, against the box drawn now. */
+  private typedDrawn(typed: TypedText): DrawnText {
+    const texts = this.drawnTexts();
+    let found = texts.get(typed.units);
+    if (!found) {
+      const paragraph = this.paragraphOf(typed.units, typed.scale);
+      found = this.layOut(
+        typed.units,
+        paragraph,
+        paragraph
+          ? this.typedLineEnds(typed, paragraph, this.placeRequest().maxWidth)
+          : [],
+      );
+      texts.set(typed.units, found);
+    }
+    return found;
+  }
+
+  /** The box the typed text takes when it wraps at `maxWidth`. */
+  private typedSize(typed: TypedText, maxWidth: number): Vector2 {
+    const paragraph = this.paragraphOf(typed.units, typed.scale);
+    return this.naturalSize(
+      paragraph,
+      maxWidth,
+      paragraph ? this.typedLineEnds(typed, paragraph, maxWidth) : [],
+    );
+  }
+
+  /** The runs of the typed text, each drawn where its own layout places it and posed by its unit, which the layout moves. */
+  private typedStrokes(typed: TypedText): TextStroke[] {
+    const {paragraph, placed, layout} = this.typedDrawn(typed);
+    if (!paragraph || !placed) return [];
+    const motion = this.text.context.motion;
+    const transitions = this.resolvedTransitions();
+    const ends: number[] = [];
+    let offset = 0;
+    const poses = typed.units.map(({piece}, i) => {
+      const rest = layout.caret(offset);
+      offset += piece.text.length;
+      ends.push(layout.paragraphOffset(offset));
+      const pose = motion.pose(
+        typed.keys[i],
+        restPose(rest),
+        transitions,
+        () => StillLayout,
+      );
+      return {rest, pose: {...pose, reveal: restPose(rest).reveal}};
     });
+    const strokes: TextStroke[] = [];
+    for (const paint of this.cutPlan(paragraph, placed, ends)) {
+      const at = callStart(paint.call);
+      const posed = poses[ends.findIndex(end => end > at)] ?? null;
+      if (posed && posed.pose.opacity <= 0) continue;
+      strokes.push(
+        Txt.strokeOf(
+          paint,
+          layout,
+          this.ownerPaint(paragraph, paint.owner),
+          posed,
+        ),
+      );
+    }
+    return strokes;
+  }
+
+  /** The paint plan of `placed` cut at `seams` too. */
+  private cutPlan(
+    paragraph: OwnedParagraph,
+    placed: PlacedParagraph,
+    seams: readonly number[],
+  ): PlannedPaint[] {
+    const found = this.cuts.get(placed);
+    if (found && sameKey(found.seams, seams)) return found.plan;
+    const plan = Txt.plannedPaints(paragraph, placed, seams);
+    this.cuts.set(placed, {seams, plan});
+    return plan;
+  }
+
+  private ownerPaint(paragraph: OwnedParagraph, owner: number): RunPaint {
+    return this.runPaintOf(paragraph.content.ownerSpans[owner].paint.node);
   }
 
   /** Distance along the path where the run begins. */
@@ -2849,24 +3696,21 @@ export class Txt extends Shape {
   /** The box drawn now: in a layout transition, as tall as the text it wraps at the drawn width, unless the height is set. */
   private rootSize(): Vector2 {
     const drawn = super.computedSize();
-    const flex = this.layoutSize();
     if (
-      drawn.x === flex.x ||
+      drawn.x === this.layoutSize().x ||
       this.pathProfile() ||
       this.desiredSize().y !== null
     ) {
       return drawn;
     }
-    const wrap = this.textWrap() !== false;
-    const atFlex = this.placeNaturally(this.layoutWrapWidth(), wrap);
-    const atDrawn = this.placeNaturally(this.effectiveMaxWidth(), wrap);
-    if (!atFlex || !atDrawn) return drawn;
-    const padding = this.paddingTotal().y;
-    const height = (placed: PlacedParagraph) =>
-      this.textBox(new Vector2(placed.width, placed.height)).y + padding;
-    // A height that flex does not take from the text keeps its transition.
-    if (Math.abs(height(atFlex) - flex.y) > 0.5) return drawn;
-    return new Vector2(drawn.x, height(atDrawn));
+    const maxWidth = this.effectiveMaxWidth();
+    const placed = this.placeNaturally(maxWidth, this.textWrap() !== false);
+    if (!placed) return drawn;
+    const box = this.textBox(
+      new Vector2(placed.width, placed.height),
+      maxWidth,
+    );
+    return new Vector2(drawn.x, box.y + this.paddingTotal().y);
   }
 
   /** The position drawn now, which keeps the top of the box {@link rootSize} gives where the layout transition draws it. */
@@ -2930,7 +3774,7 @@ export class Txt extends Shape {
   /** This nested node's owned lines, from its {@link ownedExtent}. */
   private ownedLayout(): TextLayoutResult {
     const root = this.rootTxt();
-    const paragraph = root.paragraph();
+    const paragraph = root.drawnParagraph();
     const extent = this.ownedExtent();
     if (!paragraph || !extent) return Txt.emptyLayout;
     const corner = extent.position.sub(root.blockOrigin());
@@ -2969,7 +3813,7 @@ export class Txt extends Shape {
   @computed()
   private ownedExtents(): Map<Txt, BBox> {
     return this.extentsOf(
-      this.paragraph(),
+      this.drawnParagraph(),
       this.placement(),
       this.blockOrigin(),
     );
@@ -3062,9 +3906,16 @@ export class Txt extends Shape {
 
   /** {@link pivotOf} the owned box, where the root's edits draw it. */
   private drawnPivot(): Vector2 | null {
+    const root = this.rootTxt();
+    const typed = root.typedLayout();
+    if (typed) {
+      const box = root
+        .extentsOf(typed.paragraph, typed.placed, root.blockOrigin())
+        .get(this);
+      return box ? this.pivotOf(box) : null;
+    }
     const box = this.ownedExtent();
     if (!box) return null;
-    const root = this.rootTxt();
     return root.text.context.motion.pose(
       this.pivotKey,
       restPose(this.pivotOf(box)),
@@ -3096,7 +3947,7 @@ export class Txt extends Shape {
     keepPunctuation: boolean,
   ): PlacedUnit[] {
     const root = this.rootTxt();
-    const paragraph = root.paragraph();
+    const paragraph = root.drawnParagraph();
     const lines = this.ownedLines();
     if (!paragraph) return [];
 

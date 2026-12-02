@@ -4,6 +4,7 @@ import {Txt} from '../Txt';
 import {generatorTest} from './generatorTest';
 import {recordingTextContext} from './recordingTextContext';
 import {CHAR_WIDTH, add, fontSizeOf} from './sceneFixtures';
+import {textLeavesOf} from './txtInternals';
 
 /** Every visible glyph as `char@x,y:alpha:fill`, sorted. */
 export function glyphs(node: Txt): string[] {
@@ -14,7 +15,9 @@ export function glyphs(node: Txt): string[] {
     if (call.kind !== 'fill' || call.globalAlpha <= 0) continue;
     [...call.text].forEach((char, i) => {
       if (char.trim() === '') return;
-      const x = (call.penX + i * (CHAR_WIDTH + call.letterSpacing)).toFixed(3);
+      const advance =
+        glyphWidth(call.text.slice(0, i), call.font) + i * call.letterSpacing;
+      const x = (call.penX + advance * call.scale).toFixed(3);
       const y = call.penY.toFixed(3);
       const alpha = call.globalAlpha.toFixed(4);
       glyphs.push(`${char}@${x},${y}:${alpha}:${call.fillStyle}`);
@@ -35,6 +38,25 @@ export function atRest(text: string, build: () => Txt = paragraph): Txt {
   txt.text(text);
   add(txt);
   return txt;
+}
+
+/** A node built by `build`, at `width`, that shows the leaf texts of `txt` without having been edited. */
+export function restOf(
+  txt: Txt,
+  build: () => Txt = paragraph,
+  width = txt.width(),
+): Txt {
+  const rest = build();
+  rest.width(width);
+  const leaves = textLeavesOf(txt);
+  const restLeaves = textLeavesOf(rest);
+  if (leaves.length === restLeaves.length) {
+    leaves.forEach((leaf, i) => restLeaves[i].text(leaf.text()));
+  } else {
+    rest.text(txt.text());
+  }
+  add(rest);
+  return rest;
 }
 
 /**
@@ -60,7 +82,7 @@ export function expectContinuous(
     expect(txt.size()).toEqual(size);
     yield* waitFor(2);
     expect(txt.text.context.motion.entries.size()).toBe(0);
-    expect(glyphs(txt)).toEqual(glyphs(atRest(txt.text(), build)));
+    expect(glyphs(txt)).toEqual(glyphs(restOf(txt, build)));
   });
 }
 

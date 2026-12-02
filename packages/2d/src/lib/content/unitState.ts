@@ -49,6 +49,8 @@ export interface UnitLines {
   readonly after: number | null;
   /** The unit's line holds the same staying units before and after the edit. */
   readonly kept: boolean;
+  /** The unit moves along its line past text that stays or moves on that line. */
+  readonly crosses: boolean;
   /** Its share `[start, end]` of the text that hides at its old place, in old reading order. */
   readonly exit: readonly [number, number] | null;
   /** Its share `[start, end]` of the text that shows at its new place, in new reading order. */
@@ -108,15 +110,23 @@ export interface EditTrips extends MotionEntry {
   readonly shape: EditShape;
 }
 
+/** Where a unit is in one layout: its offset, its line, and where that line is drawn. */
+export interface LinedPlace {
+  readonly offset: number;
+  readonly line: number;
+  /** Equal in two layouts for lines drawn in one place. */
+  readonly row: number;
+}
+
 /** A unit of an edit with its drawn lines, as {@link unitLines} reads it. */
 export interface LinedUnit {
   readonly key: UnitKey;
   readonly role: UnitRole;
   readonly length: number;
-  /** Its offset and line before the edit, or `null` when it arrives. */
-  readonly before: {readonly offset: number; readonly line: number} | null;
-  /** Its offset and line after the edit, or `null` when it leaves. */
-  readonly after: {readonly offset: number; readonly line: number} | null;
+  /** Its place before the edit, or `null` when it arrives. */
+  readonly before: LinedPlace | null;
+  /** Its place after the edit, or `null` when it leaves. */
+  readonly after: LinedPlace | null;
 }
 
 /** The lines of each unit of one edit: kept lines, and the reading order of what hides and shows. */
@@ -128,9 +138,9 @@ export function unitLines(
     for (const unit of units) {
       const place = unit[side];
       if (!place) continue;
-      const line = lines.get(place.line);
+      const line = lines.get(place.row);
       if (line) line.push(unit);
-      else lines.set(place.line, [unit]);
+      else lines.set(place.row, [unit]);
     }
     return lines;
   };
@@ -138,19 +148,21 @@ export function unitLines(
   const newLines = group('after');
   const kept = (unit: LinedUnit) => {
     if (!unit.before || !unit.after) return false;
-    const was = oldLines.get(unit.before.line) ?? [];
-    const is = newLines.get(unit.after.line) ?? [];
+    const was = oldLines.get(unit.before.row) ?? [];
+    const is = newLines.get(unit.after.row) ?? [];
     return (
       was.length === is.length &&
       was.every((one, i) => one === is[i] && one.role === 'staying')
     );
   };
   const keptUnits = new Set(units.filter(kept));
+  const crossing = new Set(units.filter(unit => crosses(unit, units)));
   const jumps = (unit: LinedUnit) =>
-    !keptUnits.has(unit) &&
-    unit.before !== null &&
-    unit.after !== null &&
-    unit.before.line !== unit.after.line;
+    crossing.has(unit) ||
+    (!keptUnits.has(unit) &&
+      unit.before !== null &&
+      unit.after !== null &&
+      unit.before.row !== unit.after.row);
   const exits = readingShares(
     units.filter(unit => unit.role === 'leaving' || jumps(unit)),
     'before',
@@ -165,11 +177,29 @@ export function unitLines(
       before: unit.before?.line ?? null,
       after: unit.after?.line ?? null,
       kept: keptUnits.has(unit),
+      crosses: crossing.has(unit),
       exit: exits.get(unit) ?? null,
       entry: entries.get(unit) ?? null,
     });
   }
   return lines;
+}
+
+/** Whether `unit` moves along its row past a unit that stays or moves on that row. */
+function crosses(unit: LinedUnit, units: readonly LinedUnit[]): boolean {
+  const {before, after} = unit;
+  if (unit.role !== 'moving' || !before || !after || before.row !== after.row) {
+    return false;
+  }
+  return units.some(
+    other =>
+      other !== unit &&
+      other.role !== 'leaving' &&
+      other.role !== 'arriving' &&
+      other.before?.row === before.row &&
+      other.after?.row === after.row &&
+      other.before.offset < before.offset !== other.after.offset < after.offset,
+  );
 }
 
 /** Each unit's share of the characters of `units`, in reading order on `side`. */

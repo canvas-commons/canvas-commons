@@ -4,6 +4,17 @@ import {Txt} from '../Txt';
 // The members read here are private so they stay out of the published types;
 // element access reaches them with their types intact.
 
+/** The leaves of a root's text, in reading order. */
+export function textLeavesOf(txt: Txt) {
+  return txt['textLeaves']();
+}
+
+/** The text the typed edits in flight draw now, or `null` when none types. */
+export function typedTextOf(txt: Txt): string | null {
+  const typed = txt['typedText']();
+  return typed && typed.units.map(unit => unit.piece.text).join('');
+}
+
 /** The prepared paragraph of the current state. */
 export function paragraphOf(txt: Txt) {
   return txt['paragraph']();

@@ -21,9 +21,11 @@ import {
 import {
   EditShape,
   EditTrips,
+  LinedPlace,
   LinedUnit,
   SourceSpan,
   UnitChange,
+  UnitLines,
   UnitRole,
   UnitState,
   UnitTrail,
@@ -52,6 +54,12 @@ export interface UnitPose {
  * for `move`, so an edit starts where the content is drawn. `unit` is what
  * the same edit does to the unit.
  */
+/**
+ * `typed` lays out the text typed so far, as it stands; `posed` places the
+ * target and poses each unit.
+ */
+export type EditLayout = 'typed' | 'posed';
+
 export interface ContentTransitions<TChange, TUnit = UnitState> {
   incoming(
     pose: UnitPose,
@@ -68,6 +76,8 @@ export interface ContentTransitions<TChange, TUnit = UnitState> {
   move(pose: UnitPose, progress: number, delta: Vector2, unit: TUnit): UnitPose;
   /** How much of the snapshot a morphing unit still shows. */
   morph(progress: number, unit: TUnit): number;
+  /** How a content that can lay out the text typed so far draws an edit of `shape`; `posed` when absent. */
+  layout?(shape: EditShape): EditLayout;
 }
 
 export interface EntryBase<TChange, TUnit = UnitState> {
@@ -93,12 +103,13 @@ export interface OutgoingEntry<TSnapshot, TChange> extends EntryBase<TChange> {
   readonly relative: Vector2;
 }
 
-export interface MovedEntry<TChange, TUnit = UnitState> extends EntryBase<
+export interface MovedEntry<
   TChange,
-  TUnit
-> {
+  TUnit = UnitState,
+  TDelta = Vector2,
+> extends EntryBase<TChange, TUnit> {
   readonly kind: 'moved';
-  readonly delta: Vector2;
+  readonly delta: TDelta;
 }
 
 export interface MorphEntry<
@@ -110,11 +121,36 @@ export interface MorphEntry<
   readonly from: TSnapshot;
 }
 
-export type ContentEntry<TSnapshot, TChange> =
+/** The layout of some units of a content, as one frame draws them. */
+export type LayoutOf<TPiece> = (
+  units: readonly ContentUnit<TPiece>[],
+) => ContentLayout;
+
+/** How far an edit carries a unit, for its characters from `within` on, measured in the layouts of `layoutOf`. */
+export type GlideDelta<TPiece> = (
+  layoutOf: LayoutOf<TPiece>,
+  within: number,
+) => Vector2;
+
+export type ContentEntry<TSnapshot, TChange, TPiece = never> =
   | IncomingEntry<TChange>
   | OutgoingEntry<TSnapshot, TChange>
-  | MovedEntry<TChange>
+  | MovedEntry<TChange, UnitState, GlideDelta<TPiece>>
   | MorphEntry<TSnapshot, TChange>;
+
+/** An edit in flight: where it takes each unit, and the units it goes from and to. */
+export interface ContentEditState<TPiece, TChange> extends EditTrips {
+  readonly source: readonly ContentUnit<TPiece>[];
+  readonly target: readonly ContentUnit<TPiece>[];
+  /** The ranges of the source it replaces, and where each replacement starts in the target. */
+  readonly replacements: readonly Replacement[];
+  readonly starts: readonly number[];
+  readonly transitions: Partial<ContentTransitions<TChange>>;
+  /** Each unit with its offsets in the source and target, and its lines when the edit started. */
+  readonly lined: readonly LinedUnit[];
+  /** The source of the first edit that started with this one; edits that start together find their lines together. */
+  readonly start: readonly ContentUnit<TPiece>[];
+}
 
 /** Rest positions of a laid out content. */
 export interface ContentLayout {
@@ -125,6 +161,8 @@ export interface ContentLayout {
   pivots?(): ReadonlyMap<UnitKey, Vector2>;
   /** The index of the drawn line that holds `offset`. */
   lineAt?(offset: number): number;
+  /** Where the line that holds `offset` is drawn, equal in two layouts for lines drawn in one place; {@link lineAt} when absent. */
+  rowAt?(offset: number): number;
 }
 
 /** A unit whose text an edit kept, with its offsets before and after. */
@@ -141,10 +179,16 @@ export interface ContentAdapter<
   TChange,
 > extends ContentPieces<TPiece> {
   layout(units: readonly ContentUnit<TPiece>[]): ContentLayout;
+  /**
+   * When an edit measures its moves: `'frame'` reads {@link layout} of the
+   * frame drawn now, so a unit follows a box that changes during the edit;
+   * `'start'` reads where each unit is drawn when the edit starts.
+   */
+  readonly measures: 'frame' | 'start';
   change(removed: string, inserted: string): TChange;
   /** How parts of `source` look, for units that leave it. */
   snapshots(
-    source: string,
+    source: readonly ContentUnit<TPiece>[],
   ): (from: number, to: number, at: Vector2) => TSnapshot;
   /** The survivors that look different after the edit, with how they looked. */
   morphs(
@@ -252,24 +296,59 @@ const EntryRoles: Record<PoseEntry<unknown>['kind'], UnitRole> = {
 export class ContentMotion<TPiece, TSnapshot, TChange> {
   public readonly entries = createMotionStack<
     UnitKey,
-    ContentEntry<TSnapshot, TChange>
+    ContentEntry<TSnapshot, TChange, TPiece>
   >();
   /** Where each edit in flight takes its units, oldest first. */
-  public readonly edits = createMotionStack<'edits', EditTrips>();
+  public readonly edits = createMotionStack<
+    'edits',
+    ContentEditState<TPiece, TChange>
+  >();
+
+  private readonly lineCache = new WeakMap<
+    ContentEditState<TPiece, TChange>,
+    {
+      before: ContentLayout;
+      after: ContentLayout;
+      lines: ReadonlyMap<UnitKey, UnitLines>;
+    }
+  >();
+
+  /** The target of the newest edit that started from each `start`. */
+  private readonly reached = new WeakMap<
+    readonly ContentUnit<TPiece>[],
+    readonly ContentUnit<TPiece>[]
+  >();
 
   public constructor(
     private readonly adapter: ContentAdapter<TPiece, TSnapshot, TChange>,
     private readonly transitions: () => ContentTransitions<TChange>,
   ) {}
 
-  /** Apply the entries of `key` to `rest`, oldest first. */
+  private readonly drawnLayoutOf: LayoutOf<TPiece> = units =>
+    this.adapter.layout(units);
+
+  /**
+   * Apply the entries of `key` to `rest`, oldest first, with moves measured
+   * in the layouts of `layoutOf` for the characters of the unit from `within`.
+   */
   public pose(
     key: UnitKey,
     rest: UnitPose,
     transitions: ContentTransitions<TChange>,
+    layoutOf: LayoutOf<TPiece> = this.drawnLayoutOf,
+    within = 0,
   ): UnitPose {
-    return entryPose(this.entries.entries(key), rest, transitions, entry =>
-      this.unitIn(key, entry),
+    return entryPose(
+      this.entries
+        .entries(key)
+        .map(entry =>
+          entry.kind === 'moved'
+            ? {...entry, delta: entry.delta(layoutOf, within)}
+            : entry,
+        ),
+      rest,
+      transitions,
+      entry => this.unitIn(key, entry, layoutOf),
     );
   }
 
@@ -290,8 +369,12 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     return null;
   }
 
-  /** The unit as the edit that owns `entry` sees it. */
-  private unitIn(key: UnitKey, entry: PoseEntry<TChange>): UnitState {
+  /** The unit as the edit that owns `entry` sees it, on the lines of `layoutOf`. */
+  private unitIn(
+    key: UnitKey,
+    entry: Pick<PoseEntry<TChange>, 'kind' | 'progress'>,
+    layoutOf: LayoutOf<TPiece>,
+  ): UnitState {
     const progress = entry.progress();
     const edit = this.edits
       .entries('edits')
@@ -299,8 +382,13 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     const trip = edit?.trips.get(key);
     const shape = edit?.shape ?? null;
     return unitState(
-      trip
-        ? {progress, ...trip, shape}
+      edit && trip
+        ? {
+            progress,
+            ...trip,
+            lines: this.linesIn(edit, layoutOf)?.get(key) ?? trip.lines,
+            shape,
+          }
         : {
             progress,
             role: EntryRoles[entry.kind],
@@ -327,12 +415,71 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
           from: entry.from,
           weight: (entry.transitions.morph ?? transitions.morph)(
             entry.progress(),
-            this.unitIn(key, entry),
+            this.unitIn(key, entry, this.drawnLayoutOf),
           ),
         });
       }
     }
     return morphs;
+  }
+
+  /** The lines of the units of `edit`, from the start to the target of the edits that started with it, in the layouts of `layoutOf`; `null` unless the adapter measures each frame and they draw lines. */
+  private linesIn(
+    edit: ContentEditState<TPiece, TChange>,
+    layoutOf: LayoutOf<TPiece>,
+  ): ReadonlyMap<UnitKey, UnitLines> | null {
+    if (this.adapter.measures !== 'frame') return null;
+    const target = this.reached.get(edit.start) ?? edit.target;
+    const before = layoutOf(edit.start);
+    const after = layoutOf(target);
+    if (!before.lineAt && !after.lineAt) return null;
+    const cached = this.lineCache.get(edit);
+    if (cached?.before === before && cached.after === after) {
+      return cached.lines;
+    }
+    const offsetsIn = (units: readonly ContentUnit<TPiece>[]) => {
+      const starts = unitStarts(this.adapter, units);
+      return new Map(units.map(({key}, i) => [key, starts[i]]));
+    };
+    const startOffsets =
+      edit.start === edit.source ? null : offsetsIn(edit.start);
+    const targetOffsets = target === edit.target ? null : offsetsIn(target);
+    const placed = (
+      layout: ContentLayout,
+      own: LinedPlace | null,
+      offset: number | undefined,
+    ) =>
+      own && offset !== undefined ? (placeIn(layout, offset) ?? own) : null;
+    const live = unitLines(
+      edit.lined.map(unit => {
+        const from = placed(
+          before,
+          unit.before,
+          startOffsets ? startOffsets.get(unit.key) : unit.before?.offset,
+        );
+        const to = placed(
+          after,
+          unit.after,
+          targetOffsets ? targetOffsets.get(unit.key) : unit.after?.offset,
+        );
+        return {
+          ...unit,
+          before: from ?? (unit.before && to),
+          after: to ?? (unit.after && from),
+        };
+      }),
+    );
+    const alone = startOffsets === null && targetOffsets === null;
+    const lines = new Map(
+      [...live].map(([key, line]) => [
+        key,
+        alone
+          ? {...line, crosses: edit.trips.get(key)?.lines?.crosses ?? false}
+          : line,
+      ]),
+    );
+    this.lineCache.set(edit, {before, after, lines});
+    return lines;
   }
 
   /** The units that left the content and are still drawn. */
@@ -347,7 +494,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     return ghosts;
   }
 
-  public ghostRest(
+  private ghostRest(
     ghost: OutgoingEntry<TSnapshot, TChange>,
     layout: ContentLayout,
   ): UnitPose {
@@ -361,6 +508,8 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     motion?: EditMotion<TChange>,
   ): ContentUnit<TPiece>[] {
     const {adapter, entries} = this;
+    const live = adapter.measures === 'frame';
+    const layoutOf = this.drawnLayoutOf;
     const transitions = this.transitions();
     const oldText = joinText(adapter, old);
     const oldLayout = adapter.layout(old);
@@ -373,14 +522,18 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       const rest = unit && oldLayout.position(unit.key);
       return unit && rest ? caret.add(drawn(unit.key, rest).sub(rest)) : caret;
     };
+    const ghosts = this.ghosts().map(([key]) => key);
+    // Text an edit removed stays where its own source draws it.
     const ghostsBefore = new Map<UnitKey, Vector2>();
-    for (const [key, ghost] of this.ghosts()) {
-      ghostsBefore.set(
-        key,
-        drawn(key, this.ghostRest(ghost, oldLayout).position),
-      );
+    if (!live) {
+      for (const [key, ghost] of this.ghosts()) {
+        ghostsBefore.set(
+          key,
+          drawn(key, this.ghostRest(ghost, oldLayout).position),
+        );
+      }
     }
-    const boxBefore = drawn(ContentBoxKey, oldLayout.size);
+    const boxBefore = live ? null : drawn(ContentBoxKey, oldLayout.size);
 
     const rekeyed = rekey(adapter, old, next, replacements, moves);
     const heirs = new Map<UnitKey, UnitKey>();
@@ -393,7 +546,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     for (const [key, {heir}] of rekeyed.origins) inherit(key, heir);
     for (const {key, heir} of rekeyed.removed) inherit(key, heir);
     this.inheritTrips(heirs);
-    for (const key of ghostsBefore.keys()) {
+    for (const key of ghosts) {
       entries.set(
         key,
         entries
@@ -410,7 +563,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     }
     const pivotsBefore = new Map<UnitKey, Vector2>();
     for (const [key, rest] of oldLayout.pivots?.() ?? []) {
-      pivotsBefore.set(key, drawn(key, rest));
+      pivotsBefore.set(key, live ? rest : drawn(key, rest));
     }
 
     const newText = joinText(adapter, rekeyed.units);
@@ -418,8 +571,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     const newLines = lineStarts(newText);
     const trips = new Map<UnitKey, Omit<UnitTrip, 'lines'>>();
     const lined: LinedUnit[] = [];
-    const lineOf = (layout: ContentLayout, offset: number) =>
-      layout.lineAt ? {offset, line: layout.lineAt(offset)} : null;
+    const lineOf = placeIn;
     const layout = adapter.layout(rekeyed.units);
     const unitChange = (index: number, offset: number): UnitChange => {
       const {from, to, length} = replacements[index];
@@ -439,12 +591,13 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     );
     const befores = rekeyed.units.map(({key}) => {
       const origin = rekeyed.origins.get(key);
-      return origin ? drawnCaret(origin.offset) : null;
+      if (!origin) return null;
+      return live ? oldLayout.caret(origin.offset) : drawnCaret(origin.offset);
     });
-    const snapshot = adapter.snapshots(oldText);
+    const snapshot = adapter.snapshots(old);
     for (const part of rekeyed.removed) {
       const {from} = replacements[part.replacement];
-      ghostsBefore.set(part.key, drawnCaret(part.from));
+      if (!live) ghostsBefore.set(part.key, drawnCaret(part.from));
       trips.set(part.key, {
         role: 'leaving',
         before: sourceSpan(oldLines, part.from, part.to),
@@ -469,14 +622,21 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     }
 
     let glides = false;
-    const move = (key: UnitKey, before: Vector2, rest: Vector2) => {
-      const delta = before.sub(drawn(key, rest));
-      if (!delta.exactlyEquals(Vector2.zero)) {
-        entries.push(key, {...motion, kind: 'moved', delta});
-        return true;
-      }
-      return false;
+    const glide = (key: UnitKey, delta: GlideDelta<TPiece>) => {
+      const now = delta(layoutOf, 0);
+      const moves = !now.exactlyEquals(Vector2.zero);
+      // A frame layout can move a unit later that does not move now.
+      if (!moves && !live) return false;
+      entries.push(key, {
+        ...motion,
+        kind: 'moved',
+        delta: live ? delta : () => now,
+      });
+      return moves;
     };
+    const target = rekeyed.units;
+    const move = (key: UnitKey, before: Vector2, rest: Vector2) =>
+      glide(key, () => before.sub(drawn(key, rest)));
     const survivors: Survivor[] = [];
     let offset = 0;
     rekeyed.units.forEach(({key, piece}, i) => {
@@ -525,7 +685,15 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
         });
       }
       if (origin && rest && before) {
-        const moved = move(key, before, rest);
+        const from = origin.offset;
+        const to = offset;
+        const moved = live
+          ? glide(key, (at, within) =>
+              at(old)
+                .caret(from + within)
+                .sub(at(target).caret(to + within)),
+            )
+          : move(key, before, rest);
         if (origin.inserted === null) glides ||= moved;
         if (origin.inserted !== null) {
           entries.push(key, {
@@ -546,7 +714,11 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
         move(key, before, this.ghostRest(ghost, layout).position);
       }
     }
-    glides = move(ContentBoxKey, boxBefore, layout.size) || glides;
+    glides =
+      (boxBefore
+        ? move(ContentBoxKey, boxBefore, layout.size)
+        : glide(ContentBoxKey, at => at(old).size.sub(at(target).size))) ||
+      glides;
     const roles = [...trips.values()].map(trip => trip.role);
     const jumps = [...(lines?.values() ?? [])].some(
       line => line.exit !== null && line.after !== null,
@@ -561,8 +733,20 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
           ({from, to}) => from === oldText.length && to === from,
         ),
     };
+    const edits = this.edits.entries('edits');
+    const newest = edits[edits.length - 1];
+    const start =
+      newest?.target === old && newest.progress() === 0 ? newest.start : old;
+    this.reached.set(start, target);
     this.edits.push('edits', {
       progress: motion.progress,
+      source: old,
+      start,
+      replacements,
+      starts: rekeyed.starts,
+      target,
+      transitions: motion.transitions,
+      lined,
       trips: new Map(
         [...trips].map(([key, trip]) => [
           key,
@@ -573,7 +757,16 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     });
     for (const [key, rest] of layout.pivots?.() ?? []) {
       const before = pivotsBefore.get(key);
-      if (before) move(key, before, rest);
+      if (!before) continue;
+      if (!live) {
+        move(key, before, rest);
+        continue;
+      }
+      glide(key, at => {
+        const from = at(old).pivots?.().get(key);
+        const to = at(target).pivots?.().get(key);
+        return from && to ? from.sub(to) : Vector2.zero;
+      });
     }
     for (const [key, from] of adapter.morphs(oldText, newText, survivors)) {
       entries.push(key, {...motion, kind: 'morph', from});
@@ -679,17 +872,6 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     }
   }
 
-  /** Drop every entry, leaving the content at rest as the units hold it. */
-  public finish(
-    units: readonly ContentUnit<TPiece>[],
-  ): readonly ContentUnit<TPiece>[] {
-    for (const key of this.entries.keys()) {
-      this.entries.delete(key);
-    }
-    this.edits.delete('edits');
-    return this.settle(units);
-  }
-
   /** Join adjacent units that no entry moves, or answer `units` when nothing joins. */
   public settle(
     units: readonly ContentUnit<TPiece>[],
@@ -718,11 +900,14 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       'edits',
       edits.map(edit => {
         const trips = new Map(edit.trips);
+        const lined = [...edit.lined];
         for (const [key, heir] of heirs) {
           const trip = edit.trips.get(heir);
           if (trip) trips.set(key, trip);
+          const unit = edit.lined.find(one => one.key === heir);
+          if (unit) lined.push({...unit, key});
         }
-        return {...edit, trips};
+        return {...edit, trips, lined};
       }),
     );
   }
@@ -750,4 +935,11 @@ function without(
   }
   if (start < to) parts.push([start, to]);
   return parts;
+}
+
+/** Where `offset` is in `layout`, or `null` when it has no lines. */
+function placeIn(layout: ContentLayout, offset: number): LinedPlace | null {
+  if (!layout.lineAt) return null;
+  const line = layout.lineAt(offset);
+  return {offset, line, row: layout.rowAt?.(offset) ?? line};
 }

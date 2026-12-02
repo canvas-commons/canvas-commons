@@ -1045,10 +1045,11 @@ export default makeScene2D(function* (view) {
 });
 ```
 
-`TypedTransitions` is a ready-made set of transitions. Old text shrinks away,
-the rest of the text moves to its new place, and then the new text is typed in
-from the left. Each step takes a third of the edit. Its `incoming` hook sets the
-`reveal` of a pose, the share of its characters that are drawn.
+`TypedTransitions` erases old text and types new text in the place it ends in.
+`FadeTransitions`, `WipeTransitions` and `SnapTransitions` are the other
+ready-made looks; see [`Txt`](/docs/txt#looks). Each hook sets the `opacity`,
+`position` or `reveal` of a pose. `reveal` is the range of a unit's characters
+that is drawn, from `[0, 1]` for all of them.
 
 ```tsx
 import {Code, TypedTransitions} from '@canvas-commons/2d';

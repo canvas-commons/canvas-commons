@@ -25,6 +25,7 @@ import {
   Survivor,
   UnitKey,
   editCall,
+  joinText,
 } from '../content';
 import {addInitializer, getPropertyMetaOrCreate} from '../decorators';
 import {
@@ -194,11 +195,13 @@ export class CodeSignalContext<TOwner>
     const adapter: ContentAdapter<CodePiece, CodeSnapshot, CodeChange> = {
       ...CodePieces,
       layout: units => this.layout(units),
+      measures: 'start',
       change: (removed, inserted) => ({
         removedRows: rows(removed),
         insertedRows: rows(inserted),
       }),
-      snapshots: source => {
+      snapshots: units => {
+        const source = joinText(CodePieces, units);
         const highlight = highlightOf(this.drawnHighlighter(), source);
         return (from, to, at) => ({
           text: source.slice(from, to),

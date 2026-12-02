@@ -17,6 +17,8 @@ export type PaintCall = {
   penY: number;
   /** The uniform scale of the transform in place. */
   scale: number;
+  /** The horizontal extent the clip in place lets through, or `null` with no clip. */
+  clip: readonly [number, number] | null;
 };
 
 const TRACKED = [
@@ -41,8 +43,11 @@ export function recordingTextContext(): {
   context: CanvasRenderingContext2D;
 } {
   const calls: PaintCall[] = [];
-  const stack: {state: Fixture; transform: Transform}[] = [];
+  type Clip = readonly [number, number] | null;
+  const stack: {state: Fixture; transform: Transform; clip: Clip}[] = [];
   let transform: Transform = {x: 0, y: 0, angle: 0, scale: 1};
+  let clip: Clip = null;
+  let path: Clip = null;
   const record = (
     kind: 'fill' | 'stroke',
     text: string,
@@ -65,6 +70,7 @@ export function recordingTextContext(): {
       penX: transform.x + (x * cos - y * sin) * transform.scale,
       penY: transform.y + (x * sin + y * cos) * transform.scale,
       scale: transform.scale,
+      clip,
     });
   };
 
@@ -90,13 +96,14 @@ export function recordingTextContext(): {
     save() {
       const state: Fixture = {};
       for (const key of TRACKED) Object.assign(state, {[key]: fixture[key]});
-      stack.push({state, transform: {...transform}});
+      stack.push({state, transform: {...transform}, clip});
     },
     restore() {
       const saved = stack.pop();
       if (!saved) return;
       Object.assign(fixture, saved.state);
       transform = saved.transform;
+      clip = saved.clip;
     },
     setLineDash() {},
     setTransform() {
@@ -131,9 +138,19 @@ export function recordingTextContext(): {
       fixture.scale?.(Math.hypot(a, b), Math.hypot(a, b));
     },
     drawImage() {},
-    beginPath() {},
-    rect() {},
-    clip() {},
+    beginPath() {
+      path = null;
+    },
+    rect(x: number, _y: number, width: number) {
+      const left = transform.x + x * transform.scale;
+      path = [left, left + width * transform.scale];
+    },
+    clip() {
+      if (!path) return;
+      clip = clip
+        ? [Math.max(clip[0], path[0]), Math.min(clip[1], path[1])]
+        : path;
+    },
     measureText(text: string) {
       const spacing = parseFloat(fixture.letterSpacing ?? '0') || 0;
       return {width: [...text].length * (CHAR_WIDTH + spacing)} as TextMetrics;

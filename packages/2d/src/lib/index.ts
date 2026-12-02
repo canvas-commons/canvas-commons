@@ -4,6 +4,7 @@ export type {
   ContentEdit,
   ContentEntry,
   ContentTransitions,
+  EditLayout,
   EntryBase,
   IncomingEntry,
   MorphEntry,
@@ -11,7 +12,11 @@ export type {
   OutgoingEntry,
   UnitPose,
 } from './content/motion';
-export {ReplacingDiffer} from './content/moves';
+export {
+  DefaultEditDiffer,
+  OverwriteDiffer,
+  ReplacingDiffer,
+} from './content/moves';
 export type {ContentDiff, EditDiffer, EditOptions, Move} from './content/moves';
 export {
   FadeTransitions,

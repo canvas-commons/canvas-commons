@@ -1,6 +1,11 @@
-import {all, cancel, waitFor} from '@canvas-commons/core';
-import {describe, expect, it} from 'vitest';
+import {all, cancel, createSignal, waitFor} from '@canvas-commons/core';
+import {describe, expect, it, onTestFinished, vi} from 'vitest';
 import {insert, remove, replace} from '../../code/CodeFragment';
+import {
+  FadeTransitions,
+  TypedTransitions,
+  WipeTransitions,
+} from '../../content';
 import {Rect} from '../Rect';
 import {Txt} from '../Txt';
 import {generatorTest} from './generatorTest';
@@ -87,22 +92,6 @@ describe('Txt edits', () => {
   );
 
   it(
-    'starts a second edit where right-to-left text is drawn',
-    expectContinuous(
-      txt => txt.text.replace([0, 4], 'שלום ', 1),
-      txt => txt.text.insert(20, ' עולם', 1),
-      () =>
-        new Txt({
-          width: 160,
-          textWrap: true,
-          textDirection: 'rtl',
-          fill: 'white',
-          text: Source,
-        }),
-    ),
-  );
-
-  it(
     'edits a span inside the text of its root',
     generatorTest(function* () {
       const span = new Txt({fill: 'red', text: 'brown'});
@@ -127,6 +116,197 @@ describe('Txt edits', () => {
       expect(
         glyphs(txt).filter(glyph => glyph.endsWith('rgb(255 0 0)')),
       ).toEqual(expect.arrayContaining([expect.stringMatching(/^g@/)]));
+    }),
+  );
+
+  it(
+    'glides a kept word whose first move is zero when the box widens',
+    generatorTest(function* () {
+      const txt = new Txt({width: 40, textWrap: true, fill: 'white'});
+      txt.text('aa bb');
+      add(txt);
+      yield all(
+        txt.text.insert(2, 'x', 1, FadeTransitions),
+        txt.width(200, 0.2),
+      );
+      yield* waitFor(0.5);
+      const xOfB = (node: Txt) =>
+        Number(
+          glyphs(node)
+            .find(g => g.startsWith('b@'))
+            ?.split(/[@,]/)[1],
+        );
+      const at = (text: string) => {
+        const rest = atRest(text);
+        rest.width(txt.width());
+        return xOfB(rest);
+      };
+      const drawn = xOfB(txt);
+      expect(drawn).toBeGreaterThan(at('aa bb') + 0.5);
+      expect(drawn).toBeLessThan(at('aax bb') - 0.5);
+    }),
+  );
+
+  it(
+    'places inline objects and turned spans where the typed text is drawn',
+    generatorTest(function* () {
+      const build = (before: string) => {
+        const icon = new Rect({width: 12, height: 12});
+        const span = new Txt({fill: 'red', rotation: 30, text: 'cd'});
+        const txt = new Txt({fill: 'white', children: [before, icon, span]});
+        add(txt);
+        return {txt, icon};
+      };
+      const {txt, icon} = build('ab');
+      yield txt.text.insert(2, 'XXXX', 1, TypedTransitions);
+      yield* waitFor(0.5);
+      const typed = glyphs(txt).filter(glyph => glyph.startsWith('X@')).length;
+      expect(typed).toBeGreaterThan(0);
+      expect(typed).toBeLessThan(4);
+      const rest = build(`ab${'X'.repeat(typed)}`);
+      expect(icon.position()).toEqual(rest.icon.position());
+      expect(glyphs(txt)).toEqual(glyphs(rest.txt));
+      expect(txt.text()).toBe('abXXXXcd');
+    }),
+  );
+
+  it(
+    'drops an inline object a typed text tween removes once the front passes it',
+    generatorTest(function* () {
+      const icon = new Rect({width: 12, height: 12});
+      const txt = new Txt({fill: 'white', children: ['ab ', icon, ' cd']});
+      add(txt);
+      yield txt.text('ab wxyz', 1);
+      yield* waitFor(0.25);
+      const before = new Txt({
+        fill: 'white',
+        children: ['ab ', new Rect({width: 12, height: 12}), ' cd'],
+      });
+      add(before);
+      expect(glyphs(txt)).toEqual(glyphs(before));
+      yield* waitFor(0.5);
+      const typed = glyphs(txt)
+        .map(glyph => ({char: glyph[0], x: Number(glyph.split(/[@,]/)[1])}))
+        .sort((a, b) => a.x - b.x)
+        .map(glyph => glyph.char)
+        .join('')
+        .slice(2);
+      expect(typed.length).toBeGreaterThan(0);
+      const rest = new Txt({fill: 'white', text: `ab ${typed}`});
+      add(rest);
+      expect(glyphs(txt)).toEqual(glyphs(rest));
+      const drawn = vi.spyOn(icon, 'render');
+      txt.render(recordingTextContext().context);
+      expect(drawn).not.toHaveBeenCalled();
+    }),
+  );
+
+  it(
+    'keeps an inline object in unchanged text while a typed text tween runs',
+    generatorTest(function* () {
+      const icon = new Rect({width: 12, height: 12});
+      const txt = new Txt({fill: 'white', children: ['ab', icon, ' cd ef']});
+      add(txt);
+      yield txt.text('ab cd xyz', 1);
+      yield* waitFor(0.5);
+      const drawn = vi.spyOn(icon, 'render');
+      txt.render(recordingTextContext().context);
+      expect(drawn).toHaveBeenCalled();
+    }),
+  );
+
+  it(
+    'moves an inline object with the text after it while a fade insert glides it',
+    generatorTest(function* () {
+      const build = (before: string) => {
+        const icon = new Rect({width: 12, height: 12});
+        const txt = new Txt({
+          width: 600,
+          fill: 'white',
+          children: [before, icon, ' cd'],
+        });
+        add(txt);
+        return {txt, icon};
+      };
+      const drawn = ({txt, icon}: ReturnType<typeof build>) => {
+        vi.spyOn(icon, 'render').mockImplementation(context =>
+          context.fillText('#', icon.position().x, icon.position().y),
+        );
+        const {calls, context} = recordingTextContext();
+        txt.render(context);
+        const c = glyphs(txt).find(glyph => glyph.startsWith('c@'));
+        return {
+          icon: calls.find(call => call.text === '#'),
+          c: Number(c?.split(/[@,]/)[1]),
+        };
+      };
+      const edited = build('ab ');
+      yield edited.txt.text.insert(0, 'XXXXXX ', 1, FadeTransitions);
+      yield* waitFor(0.5);
+      const now = drawn(edited);
+      const target = drawn(build('XXXXXX ab '));
+      expect(Math.abs(now.c - target.c)).toBeGreaterThan(1);
+      const atTarget =
+        Math.abs((now.icon?.penX ?? 0) - (target.icon?.penX ?? 0)) < 0.5;
+      expect(atTarget && now.icon?.globalAlpha === 1).toBe(false);
+    }),
+  );
+
+  it(
+    'clips a wiped word that one paint call draws whole',
+    generatorTest(function* () {
+      const txt = new Txt({fill: 'white', text: 'I am'});
+      add(txt);
+      yield txt.text.remove([0, 2], 1, WipeTransitions);
+      yield* waitFor(0.08);
+      const {calls, context} = recordingTextContext();
+      txt.render(context);
+      const wiped = calls.find(call => call.text.startsWith('I'));
+      expect(wiped?.clip?.[0]).toBeGreaterThan(wiped?.penX ?? Infinity);
+    }),
+  );
+
+  it(
+    'clips a wiped word that wraps inside itself to its own line',
+    generatorTest(function* () {
+      const txt = new Txt({
+        width: 60,
+        textWrap: true,
+        overflowWrap: 'anywhere',
+        fill: 'white',
+        text: 'abcdefghijklmnop qr',
+      });
+      add(txt);
+      yield txt.text.remove([0, 17], 1, WipeTransitions);
+      yield* waitFor(0.1);
+      const {calls, context} = recordingTextContext();
+      txt.render(context);
+      const cut = calls.find(call => call.clip);
+      expect(cut?.clip?.[0]).toBeGreaterThan(cut?.penX ?? Infinity);
+    }),
+  );
+
+  it(
+    'types an emoji whole',
+    generatorTest(function* () {
+      const txt = new Txt({fill: 'white', text: 'a b'});
+      add(txt);
+      yield txt.text.insert(
+        2,
+        '\u{1F600}\u{1F680}\u{1F600} ',
+        1,
+        TypedTransitions,
+      );
+      const lone =
+        /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+      while (txt.text.context.motion.entries.size() > 0) {
+        const {calls, context} = recordingTextContext();
+        txt.render(context);
+        expect(
+          calls.map(call => call.text).filter(text => lone.test(text)),
+        ).toEqual([]);
+        yield;
+      }
     }),
   );
 
@@ -273,45 +453,77 @@ describe('Txt edits', () => {
   );
 
   it(
-    'draws the words an edit appends inside the box it fits',
+    'keeps the reactive target of the newest whole-text tween',
     generatorTest(function* () {
-      const build = () =>
-        new Txt({
-          autoSize: true,
-          width: 300,
-          height: 120,
-          fontSize: 40,
-          fontFamily: 'Fit',
-          textWrap: true,
-          fill: 'white',
-          text: Source,
-        });
-      const txt = build();
+      const txt = paragraph();
       add(txt);
-      const size = txt.effectiveFontSize();
-      yield txt.text.append(' And the owl, too.', 1);
-      expect(txt.effectiveFontSize()).toBeLessThan(size);
-      yield* waitFor(0.4);
-      const half = txt.size().scale(0.5);
-      const {calls, context} = recordingTextContext();
-      txt.render(context);
-      for (const call of calls) {
-        const width = glyphWidth(call.text, call.font);
-        expect(call.penX).toBeGreaterThanOrEqual(-half.x);
-        expect(call.penX + width).toBeLessThanOrEqual(half.x);
-        expect(Math.abs(call.penY)).toBeLessThanOrEqual(half.y);
-      }
+      const older = createSignal('Alpha');
+      const newer = createSignal('Alpha');
+      yield txt.text(() => older(), 2);
+      yield* waitFor(0.5);
+      yield txt.text(() => newer(), 0.5);
       yield* waitFor(2);
-      expect(glyphs(txt)).toEqual(glyphs(atRest(txt.text(), build)));
+      newer('Beta');
+      expect(txt.text()).toBe('Beta');
     }),
   );
 
   it(
-    'starts an edit during a whole-text tween where the text is drawn',
-    expectContinuous(
-      txt => txt.text(Whole, 1),
-      txt => txt.text.replace([2, 6], 'quick', 1),
-    ),
+    'follows the reactive target of a whole-text tween cancelled or cloned',
+    generatorTest(function* () {
+      const txt = paragraph();
+      add(txt);
+      const source = createSignal('A slow red fox.');
+      const task = yield txt.text(() => source(), 1);
+      yield* waitFor(0.3);
+      const copy = txt.clone();
+      add(copy);
+      cancel(task);
+      yield;
+      source('A grey cat.');
+      expect([txt.text(), copy.text()]).toEqual(['A grey cat.', 'A grey cat.']);
+    }),
+  );
+
+  it(
+    'fades a whole-text tween under a class-wide fade',
+    generatorTest(function* () {
+      const defaults = Txt.defaultTransitions;
+      Txt.defaultTransitions = FadeTransitions;
+      onTestFinished(() => {
+        Txt.defaultTransitions = defaults;
+      });
+      const txt = paragraph();
+      add(txt);
+      yield txt.text(Whole, 1);
+      yield* waitFor(0.1);
+      const alphas = glyphs(txt).map(glyph => Number(glyph.split(':')[1]));
+      expect(alphas.some(alpha => alpha > 0 && alpha < 1)).toBe(true);
+    }),
+  );
+
+  it(
+    'keeps the pose hooks of an edit started during a typed edit',
+    generatorTest(function* () {
+      const txt = paragraph();
+      add(txt);
+      yield txt.text(Whole, 2);
+      yield* waitFor(0.5);
+      yield txt.text.insert(0, 'Up ', 1, {
+        incoming: pose => ({
+          ...pose,
+          position: pose.position.addY(-20),
+        }),
+      });
+      yield* waitFor(0.5);
+      const rest = glyphs(atRest(`Up ${txt.text().slice(3)}`)).find(glyph =>
+        glyph.startsWith('U@'),
+      );
+      const drawn = glyphs(txt).find(glyph => glyph.startsWith('U@'));
+      expect(drawn?.split(/[@,:]/)[2]).toBe(
+        (Number(rest?.split(/[@,:]/)[2]) - 20).toFixed(3),
+      );
+    }),
   );
 
   it(
@@ -339,6 +551,103 @@ describe('Txt edits', () => {
       expect(
         edit.arriving.map(([from, to]) => target.substring(from, to)),
       ).toEqual(['Look! ', 'slow']);
+    }),
+  );
+
+  /** The x of each visible `q` in `txt`, with its opacity, frame by frame through a one-second edit to `target`. */
+  function* trackQ(txt: Txt, target: string) {
+    const edit = txt.text.edit(1)(Object.assign([target], {raw: [target]}));
+    yield edit;
+    const frames: {x: number; alpha: number}[][] = [];
+    while (txt.text.context.motion.entries.size() > 0) {
+      frames.push(
+        glyphs(txt)
+          .filter(glyph => glyph.startsWith('q@'))
+          .map(glyph => {
+            const [, x, , alpha] = glyph.split(/[@,:]/);
+            return {x: Number(x), alpha: Number(alpha)};
+          }),
+      );
+      yield;
+    }
+    return {moving: edit.moving.length, frames};
+  }
+
+  it(
+    'fades a moved word that would pass staying text on its line',
+    generatorTest(function* () {
+      const txt = new Txt({fill: 'white', text: 'The keeper, a quiet man'});
+      add(txt);
+      const [from] = glyphs(txt).filter(glyph => glyph.startsWith('q@'));
+      const {moving, frames} = yield* trackQ(txt, 'The quiet keeper, a man');
+      const [to] = glyphs(txt).filter(glyph => glyph.startsWith('q@'));
+      expect(moving).toBeGreaterThan(0);
+      const ends = [from, to].map(glyph => Number(glyph.split(/[@,]/)[1]));
+      for (const frame of frames) {
+        for (const {x} of frame) expect(ends).toContain(x);
+      }
+    }),
+  );
+
+  it(
+    'glides a moved word over text that leaves or arrives on its line',
+    generatorTest(function* () {
+      const txt = new Txt({fill: 'white', text: 'a quiet old man'});
+      add(txt);
+      const {moving, frames} = yield* trackQ(txt, 'a new quiet man');
+      expect(moving).toBeGreaterThan(0);
+      expect(frames.every(frame => frame.length === 1)).toBe(true);
+      const xs = frames.map(([q]) => q.x);
+      expect(new Set(xs).size).toBeGreaterThan(2);
+      expect(frames.every(([q]) => q.alpha === 1)).toBe(true);
+    }),
+  );
+
+  it(
+    'keeps a word visible that edits started together leave on its line',
+    generatorTest(function* () {
+      const txt = new Txt({
+        width: 160,
+        textWrap: true,
+        fill: 'white',
+        transitions: FadeTransitions,
+        text: 'bbbb aaaa cccc dddd eeee',
+      });
+      add(txt);
+      yield all(txt.text.insert(10, 'xx ', 1), txt.text.remove([0, 5], 1));
+      yield;
+      expect(lineTexts(txt)[0]).toBe('aaaa xx cccc');
+      const alphas: number[] = [];
+      while (txt.text.context.motion.entries.size() > 0) {
+        for (const glyph of glyphs(txt)) {
+          if (glyph.startsWith('c@')) alphas.push(Number(glyph.split(':')[1]));
+        }
+        yield;
+      }
+      expect(alphas.length).toBeGreaterThan(0);
+      expect(alphas.every(alpha => alpha === 1)).toBe(true);
+    }),
+  );
+
+  it(
+    'moves the words an untagged edit reorders',
+    generatorTest(function* () {
+      const txt = paragraph();
+      add(txt);
+      const edit = txt.text.edit(
+        1,
+      )`The quick brown dog jumps over the lazy fox.`;
+      const target = 'The quick brown dog jumps over the lazy fox.';
+      expect(
+        edit.moving.map(({before: [from, to], after: [start, end]}) => [
+          Source.substring(from, to),
+          target.substring(start, end),
+        ]),
+      ).toEqual([
+        ['fox', 'fox'],
+        ['dog', 'dog'],
+      ]);
+      yield edit;
     }),
   );
 

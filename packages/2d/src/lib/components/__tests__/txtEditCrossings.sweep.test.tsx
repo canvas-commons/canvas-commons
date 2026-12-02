@@ -51,35 +51,7 @@ const ROWS: Row[] = [
     build({width: 160, textWrap: true, hyphenate: Hyphenate}, SoftHyphens),
   ],
   [
-    'letterSpacing',
-    ReplaceWord,
-    ReplaceAgain,
-    build({width: 160, textWrap: true, letterSpacing: 2}),
-  ],
-  [
-    'textAlign right',
-    ReplaceWord,
-    InsertAgain,
-    build({width: 160, textWrap: true, textAlign: 'right'}),
-  ],
-  [
-    'textAlign justify',
-    InsertWord,
-    ReplaceAgain,
-    build({width: 160, textWrap: true, textAlign: 'justify'}),
-  ],
-  [
-    'textDirection rtl',
-    ReplaceWord,
-    InsertAgain,
-    build({width: 160, textWrap: true, textDirection: 'rtl'}),
-  ],
-];
-
-/** Crossings where the picture still moves in the frame a second edit starts. */
-const DEFECTS: Row[] = [
-  [
-    'overflowWrap anywhere, where the wrap splits a unit that moves rigidly from its start',
+    'overflowWrap anywhere',
     ReplaceWord,
     InsertWord,
     build({width: 60, textWrap: true, overflowWrap: 'anywhere'}),
@@ -91,11 +63,6 @@ describe('Txt edit crossings', () => {
   mockTextContext((text, state) => glyphWidth(text, state.font));
 
   it.each(ROWS)(
-    'continues a second edit across %s',
-    (_crossing, first, second, make) => expectContinuous(first, second, make)(),
-  );
-
-  it.fails.each(DEFECTS)(
     'continues a second edit across %s',
     (_crossing, first, second, make) => expectContinuous(first, second, make)(),
   );

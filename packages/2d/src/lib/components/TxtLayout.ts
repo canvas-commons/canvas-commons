@@ -9,13 +9,10 @@ import {
 import {
   ContentRun,
   ParagraphContent,
-  ParagraphItems,
   PlacedLine,
   PlacedParagraph,
   PlacedPiece,
   SOFT_HYPHEN,
-  paintAnchorOf,
-  paintsText,
   rangeExtentOf,
 } from '../text';
 import type {Layout} from './Layout';
@@ -42,29 +39,8 @@ export type TxtRunStyle = RunTypeface & {node: Txt; leaf: TxtLeaf | null};
 export type TxtRun = ContentRun<Layout | null, TxtRunStyle>;
 export type TxtContent = ParagraphContent<Layout | null, TxtRunStyle>;
 
-/** One draw of text a unit left behind, from where the unit starts. */
-export interface TxtSnapshotPart {
-  readonly text: string;
-  readonly offset: Vector2;
-  readonly run: TxtRunStyle;
-  /** The transform of the run's owner against the root when it was drawn. */
-  readonly matrix: DOMMatrix | null;
-}
-
-/** How text an edit removed was drawn. */
-export interface TxtSnapshot {
-  readonly parts: readonly TxtSnapshotPart[];
-}
-
-/** The nested `Txt` nodes of a layout, which transform their text. */
-export interface TxtOwners {
-  /** Where each nested node turns, keyed for the motion, for a block at `origin`. */
-  pivots(origin: Vector2): ReadonlyMap<UnitKey, Vector2>;
-  /** The transform of `node` against the root, or `null` if it adds none. */
-  matrix(node: Txt): DOMMatrix | null;
-}
-
-const NoOwners: TxtOwners = {pivots: () => new Map(), matrix: () => null};
+/** The points of a layout that glide with an edit, keyed for the motion, for a block at `origin`. */
+export type TxtPivots = (origin: Vector2) => ReadonlyMap<UnitKey, Vector2>;
 
 interface LinePiece {
   readonly piece: PlacedPiece;
@@ -117,16 +93,6 @@ class PieceIndex {
   /** The ordinal of the line that draws the boundary at `offset`. */
   public lineAt(offset: number): number {
     return this.pieces[this.indexAt(offset)]?.ordinal ?? 0;
-  }
-
-  public *between(from: number, to: number): Iterable<LinePiece> {
-    for (
-      let i = this.indexAt(from);
-      i < this.pieces.length && this.pieces[i].piece.sourceStart < to;
-      i++
-    ) {
-      if (this.pieces[i].piece.sourceEnd > from) yield this.pieces[i];
-    }
   }
 }
 
@@ -204,11 +170,10 @@ export class TxtLayout implements ContentLayout {
     private readonly units: readonly ContentUnit<TxtPiece>[],
     private readonly runs: readonly TxtRun[],
     private readonly content: TxtContent | null,
-    private readonly items: ParagraphItems | null,
     private readonly placed: PlacedParagraph | null,
     public readonly origin: Vector2,
     public readonly size: Vector2,
-    private readonly owners: TxtOwners = NoOwners,
+    private readonly pivotsAt: TxtPivots = () => new Map(),
   ) {
     this.index = unitIndexOf(units);
   }
@@ -219,16 +184,23 @@ export class TxtLayout implements ContentLayout {
       this.units,
       this.runs,
       this.content,
-      this.items,
       this.placed,
       origin,
       this.size,
-      this.owners,
+      this.pivotsAt,
     );
   }
 
+  /** Whether this lays out `units` in a box of `size`. */
+  public laysOut(
+    units: readonly ContentUnit<TxtPiece>[],
+    size: Vector2,
+  ): boolean {
+    return units === this.units && size.exactlyEquals(this.size);
+  }
+
   public pivots(): ReadonlyMap<UnitKey, Vector2> {
-    return this.owners.pivots(this.origin);
+    return this.pivotsAt(this.origin);
   }
 
   public position(key: UnitKey): Vector2 | undefined {
@@ -242,10 +214,21 @@ export class TxtLayout implements ContentLayout {
       : 0;
   }
 
+  public rowAt(offset: number): number {
+    return Math.round(this.caret(offset).y * 64) / 64;
+  }
+
   public caret(offset: number): Vector2 {
     return this.placed
       ? this.origin.add(indexOf(this.placed).edge(this.paragraphOffset(offset)))
       : this.origin;
+  }
+
+  /** Where the boundary at the paragraph offset `offset` is drawn, across its line. */
+  public paragraphEdge(offset: number): number {
+    return this.placed
+      ? this.origin.x + indexOf(this.placed).edge(offset).x
+      : this.origin.x;
   }
 
   /** The offset in the paragraph text of an offset in the text of the units. */
@@ -268,37 +251,6 @@ export class TxtLayout implements ContentLayout {
         ? inLeaf
         : runOffset(found.text, this.leafText(first), inLeaf),
     );
-  }
-
-  /** How the text `[from, to)` is drawn, from the point `at`. */
-  public snapshot(from: number, to: number, at: Vector2): TxtSnapshot {
-    const {placed, content, items} = this;
-    if (!placed || !content || !items) return {parts: []};
-    const start = this.paragraphOffset(from);
-    const end = this.paragraphOffset(to);
-    const parts: TxtSnapshotPart[] = [];
-    for (const {piece, line} of indexOf(placed).between(start, end)) {
-      if (!paintsText(items, piece)) continue;
-      const partStart = Math.max(start, piece.sourceStart);
-      const anchor = paintAnchorOf(
-        piece,
-        partStart,
-        Math.min(end, piece.sourceEnd),
-      );
-      const span = content.ownerSpans.find(
-        one => one.start <= partStart && partStart < one.end,
-      );
-      if (!span) continue;
-      parts.push({
-        text: anchor.text,
-        offset: this.origin
-          .add(new Vector2(anchor.penX, line.baseline))
-          .sub(at),
-        run: span.paint,
-        matrix: this.owners.matrix(span.paint.node),
-      });
-    }
-    return {parts};
   }
 
   private leafText(first: number): string {

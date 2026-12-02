@@ -20,6 +20,7 @@ const MIDDLE = 42;
 const AFTER_CANCEL = 48;
 const KEPT_INK = 0.75;
 const FADED_INK = 0.6;
+const HALF_INK = 0.5;
 
 function row(y: number, height = 50): Region {
   return {x: 50, y, width: 860, height};
@@ -92,10 +93,11 @@ describe(SCENE, () => {
     expect(matchesControl(-1, Row.extract)).toBeLessThan(MAX_DIFF);
   });
 
-  test('moves a word of a Txt', () => {
+  test('fades a moved word of a Txt that would cross kept words', () => {
     expect(ink(MIDDLE, Row.words)).toBeGreaterThan(
-      ink(0, Row.words) * KEPT_INK,
+      ink(0, Row.words) * HALF_INK,
     );
+    expect(ink(MIDDLE, Row.words)).toBeLessThan(ink(0, Row.words) * KEPT_INK);
     expect(matchesControl(-1, Row.words)).toBeLessThan(MAX_DIFF);
   });
 

@@ -98,13 +98,13 @@ describe(SCENE, () => {
     if (!start || !end) throw new Error('The words draw no ink.');
     const from = Panel.words.x + start.x + start.width;
     const to = Panel.words.x + end.x + end.width;
-    const third = Math.floor((to - from) / 3);
+    const quarter = Math.floor((to - from) / 4);
     const inkIn = (x: number) =>
       inkBox(
-        crop(frame(MIDDLE), {x, y: Panel.words.y, width: third, height: 50}),
+        crop(frame(MIDDLE), {x, y: Panel.words.y, width: quarter, height: 50}),
       );
     expect(inkIn(from)).not.toBeNull();
-    expect(inkIn(to - third)).toBeNull();
+    expect(inkIn(to - quarter)).toBeNull();
   });
 
   test('redacts nested code in a resizing layout by its line', () => {

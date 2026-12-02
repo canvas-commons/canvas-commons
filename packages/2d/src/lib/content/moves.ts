@@ -63,13 +63,51 @@ export function pairText(
   return replacements;
 }
 
+/**
+ * Diff by tokens, then pair removed and inserted text that is equal so it
+ * moves. A kept run of fewer than `minKeptWords` words between two changes is
+ * replaced with them.
+ */
+export function editDiffer({
+  minKeptWords = 0,
+}: {readonly minKeptWords?: number} = {}): EditDiffer {
+  return {
+    diff(before, after, tokenize) {
+      const replacements = joinShortRuns(
+        before,
+        pairText(before, after, tokenize),
+        minKeptWords,
+      );
+      return {replacements, moves: findMoves(before, after, replacements)};
+    },
+  };
+}
+
 /** Diff by tokens, then pair removed and inserted text that is equal so it moves. */
-export const DefaultEditDiffer: EditDiffer = {
-  diff(before, after, tokenize) {
-    const replacements = pairText(before, after, tokenize);
-    return {replacements, moves: findMoves(before, after, replacements)};
-  },
-};
+export const DefaultEditDiffer: EditDiffer = editDiffer();
+
+/** Join replacements that keep fewer than `minKeptWords` words between them. */
+function joinShortRuns(
+  before: string,
+  replacements: readonly Replacement[],
+  minKeptWords: number,
+): Replacement[] {
+  const joined: Replacement[] = [];
+  for (const next of replacements) {
+    const last = joined[joined.length - 1];
+    const kept = last ? before.slice(last.to, next.from) : '';
+    if (last && (kept.match(/\S+/g)?.length ?? 0) < minKeptWords) {
+      joined[joined.length - 1] = {
+        from: last.from,
+        to: next.to,
+        length: last.length + kept.length + next.length,
+      };
+    } else {
+      joined.push(next);
+    }
+  }
+  return joined;
+}
 
 /** Diff by tokens; removed text fades out and inserted text fades in, nothing moves. */
 export const ReplacingDiffer: EditDiffer = {
@@ -77,6 +115,25 @@ export const ReplacingDiffer: EditDiffer = {
     replacements: pairText(before, after, tokenize),
     moves: [],
   }),
+};
+
+/** Replace the text from the first token that differs to the end, as a text tween types it. */
+export const OverwriteDiffer: EditDiffer = {
+  diff(before, after, tokenize) {
+    const old = tokenize(before);
+    const next = tokenize(after);
+    let from = 0;
+    for (let i = 0; i < old.length && old[i] === next[i]; i++) {
+      from += old[i].length;
+    }
+    return {
+      replacements:
+        before === after
+          ? []
+          : [{from, to: before.length, length: after.length - from}],
+      moves: [],
+    };
+  },
 };
 
 /** The transitions of one edit, and the differ it plans with when it diffs. */

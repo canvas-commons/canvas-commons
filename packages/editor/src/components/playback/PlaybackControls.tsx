@@ -127,13 +127,17 @@ export function PlaybackControls() {
       <IconButton
         title="Save snapshot"
         onClick={() =>
-          renderer.renderFrame(
-            {
-              ...meta.getFullRenderingSettings(),
-              name: project.name,
-            },
-            player.status.time,
-          )
+          renderer
+            .renderFrame(
+              {
+                ...meta.getFullRenderingSettings(),
+                name: project.name,
+              },
+              player.status.time,
+            )
+            .catch(() => {
+              // renderFrame already sent the error to the logger.
+            })
         }
       >
         <PhotoCamera />

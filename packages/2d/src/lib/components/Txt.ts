@@ -2,6 +2,7 @@ import {
   BBox,
   DEFAULT,
   InterpolationFunction,
+  SerializedVector2,
   SignalValue,
   SimpleSignal,
   ThreadGenerator,
@@ -33,8 +34,8 @@ import {
 } from '../curves/CurveProfile';
 import {getPathProfile} from '../curves/getPathProfile';
 import {Segment} from '../curves/Segment';
-import {computed, initial, nodeName, signal} from '../decorators';
-import {CanvasStyle, Gradient, Pattern} from '../partials';
+import {cloneable, computed, initial, nodeName, signal} from '../decorators';
+import {CanvasStyle, DesiredLength, Gradient, Pattern} from '../partials';
 import type {TextExclusion, TextShapeExclusion} from '../partials/types';
 import {useScene2D} from '../scenes/useScene2D';
 import {
@@ -913,7 +914,6 @@ export class Txt extends Shape {
 
     const oldText = leaf.text.context.raw();
     const fromText = leaf.text();
-    const oldSizeRaw = this.size.context.raw();
 
     leaf.text(value);
     const toText = leaf.text();
@@ -937,7 +937,11 @@ export class Txt extends Shape {
       const saved = leaf.text.context.raw();
       const forced = this.forcedBreaksOnly();
       this.forcedBreaksOnly(false);
-      this.size(oldSizeRaw);
+      const padding = this.padding();
+      const paddingSize = new Vector2(
+        padding.left + padding.right,
+        padding.top + padding.bottom,
+      );
 
       const measure = (text: string) => {
         leaf.text(text);
@@ -946,7 +950,9 @@ export class Txt extends Shape {
             stable && wrapWidth !== null
               ? this.lineBreakOffsets(text, wrapWidth)
               : null,
-          size: new Vector2(this.size()),
+          size: this.naturalBox(
+            keepWrap && wrapWidth !== null ? wrapWidth : Infinity,
+          ).add(paddingSize),
         };
       };
       const from = measure(fromText);
@@ -1000,7 +1006,7 @@ export class Txt extends Shape {
       if (planDropped) return;
       planDropped = true;
       this.forcedBreaksOnly(false);
-      this.size(oldSizeRaw);
+      this.tweenedTextBox(null);
     };
 
     let interpolate: InterpolationFunction<string> = interpolationFunction;
@@ -1044,14 +1050,7 @@ export class Txt extends Shape {
         if (planDropped) return;
         const progress = timingFunction(t);
         const [from, to] = currentPlan().sizes;
-        const size = Vector2.lerp(from, to, progress);
-        // A wrapped percent width stays container-driven, so only the
-        // height animates; otherwise the box lerps between text sizes.
-        if (keepWrap && containerWidth) {
-          this.height(size.y);
-        } else {
-          this.size(size);
-        }
+        this.tweenedTextBox(Vector2.lerp(from, to, progress));
       }),
       leaf.text(value, time, timingFunction, interpolate),
     );
@@ -2533,6 +2532,18 @@ export class Txt extends Shape {
   /** The motion key of the point this node turns about inside its root. */
   private readonly pivotKey = createUnitKey();
 
+  /** The box a whole-text tween draws, for each automatic axis. */
+  @initial(null)
+  @cloneable(false)
+  @signal()
+  declare private readonly tweenedTextBox: SimpleSignal<Vector2 | null, this>;
+
+  protected override desiredSize(): SerializedVector2<DesiredLength> {
+    const desired = super.desiredSize();
+    const box = this.tweenedTextBox();
+    return box ? {x: desired.x ?? box.x, y: desired.y ?? box.y} : desired;
+  }
+
   /** The width the text wraps at, drawn in a layout transition. */
   @computed()
   protected effectiveMaxWidth(): number {
@@ -2592,6 +2603,15 @@ export class Txt extends Shape {
     this.measuredWidths.unshift({width: measured, maxWidth: effectiveMax});
     this.measuredWidths.length = Math.min(this.measuredWidths.length, 4);
     return {width: measured, height: box.y};
+  }
+
+  /** The size of the text, wrapped at `maxWidth`, outside the layout pass. */
+  private naturalBox(maxWidth: number): Vector2 {
+    const pathBBox = this.pathBBox();
+    if (pathBBox) return pathBBox.size;
+    const wrap = this.textWrap() !== false;
+    const placed = this.naturalPlacement(wrap ? maxWidth : Infinity, wrap);
+    return placed ? new Vector2(placed.width, placed.height) : Vector2.zero;
   }
 
   /** The box the text edits in flight draw, from the box it measures. */

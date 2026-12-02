@@ -19,6 +19,7 @@ import {
   unwrap,
   useLogger,
 } from '@canvas-commons/core';
+import {LiteElement} from 'mathjax-full/js/adaptors/lite/Element.js';
 import {liteAdaptor} from 'mathjax-full/js/adaptors/liteAdaptor.js';
 import {RegisterHTMLHandler} from 'mathjax-full/js/handlers/html.js';
 import {TeX} from 'mathjax-full/js/input/tex.js';
@@ -70,6 +71,34 @@ function rootExToEm(svg: string): string {
       (_, value: string) => `${Number(value) * EX_TO_EM}em`,
     );
   return rootTag + svg.slice(rootTagEnd);
+}
+
+// The pixels per ex that MathJax lays out with when the options name none.
+const MATHJAX_EX = 8;
+
+// MathJax gives a formula with tags the width of its container and leaves the
+// overflow of its nested viewports to a stylesheet. A Latex node is as wide as
+// MathJax needs to center the formula clear of its tags.
+function fitContainer(container: LiteElement, ex: number) {
+  const [root, ...viewports] = Adaptor.tags(container, 'svg');
+  if (!root || Adaptor.getAttribute(root, 'width') !== '100%') return;
+
+  const width = parseFloat(Adaptor.getStyle(root, 'min-width'));
+  const height = parseFloat(Adaptor.getAttribute(root, 'height'));
+  Adaptor.setAttribute(root, 'width', `${width}ex`);
+  Adaptor.setAttribute(root, 'viewBox', `0 0 ${width * ex} ${height * ex}`);
+  for (const viewport of viewports) {
+    Adaptor.setAttribute(viewport, 'overflow', 'visible');
+  }
+}
+
+function convertTex(tex: string, options: OptionList): string {
+  const container: LiteElement = JaxDocument.convert(tex, options);
+  fitContainer(
+    container,
+    typeof options.ex === 'number' ? options.ex : MATHJAX_EX,
+  );
+  return rootExToEm(Adaptor.innerHTML(container));
 }
 
 /** The tex of the fragments on each side of a change. */
@@ -788,10 +817,9 @@ export class Latex extends SVGNode {
   }
 
   private renderTex(tex: string): {svg: string; error: string | null} {
-    const src = `${tex}::${JSON.stringify(this.options())}`;
-    const svg =
-      Latex.svgContentsPool[src] ??
-      rootExToEm(Adaptor.innerHTML(JaxDocument.convert(tex, this.options())));
+    const options = this.options();
+    const src = `${tex}::${JSON.stringify(options)}`;
+    const svg = Latex.svgContentsPool[src] ?? convertTex(tex, options);
     Latex.svgContentsPool[src] = svg;
 
     return {svg, error: svg.match(/data-mjx-error="(.*?)"/)?.[1] ?? null};

@@ -1,3 +1,5 @@
+import {CHAR_WIDTH} from './sceneFixtures';
+
 export type PaintCall = {
   kind: 'fill' | 'stroke';
   text: string;
@@ -129,6 +131,13 @@ export function recordingTextContext(): {
       fixture.scale?.(Math.hypot(a, b), Math.hypot(a, b));
     },
     drawImage() {},
+    beginPath() {},
+    rect() {},
+    clip() {},
+    measureText(text: string) {
+      const spacing = parseFloat(fixture.letterSpacing ?? '0') || 0;
+      return {width: [...text].length * (CHAR_WIDTH + spacing)} as TextMetrics;
+    },
     fillText(text: string, x: number, y: number) {
       record('fill', text, x, y);
     },

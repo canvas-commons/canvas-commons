@@ -16,7 +16,10 @@ export type {ContentDiff, EditDiffer, EditOptions, Move} from './content/moves';
 export {TypedTransitions} from './content/transitions';
 export type {
   DrawnUnit,
+  EditShape,
   SourceSpan,
+  UnitChange,
+  UnitLines,
   UnitRole,
   UnitState,
   UnitTrail,

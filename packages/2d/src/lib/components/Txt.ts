@@ -321,6 +321,31 @@ type MovingUnit = {key: UnitKey; from: number; to: number; rest: Vector2};
 
 type MovingPaint = {plan: PlannedPaint[]; units: MovingUnit[]};
 
+/** How far a clip for part of a glyph run reaches above and below its baseline. */
+const ClipReach = 1e4;
+
+/** The part of a run of `length` characters at `start` that `reveal` of the unit `[from, to)` shows, or `null` for all of it. */
+function shownWindow(
+  reveal: readonly [number, number],
+  from: number,
+  to: number,
+  start: number,
+  length: number,
+): [number, number] | null {
+  if (reveal[0] <= 0 && reveal[1] >= 1) return null;
+  const size = to - from;
+  return [
+    clamp(0, length, from + reveal[0] * size - start),
+    clamp(0, length, from + reveal[1] * size - start),
+  ];
+}
+
+/** `offset`, moved back off the low half of a surrogate pair. */
+function codePointStart(text: string, offset: number): number {
+  const code = text.charCodeAt(offset);
+  return offset > 0 && code >= 0xdc00 && code <= 0xdfff ? offset - 1 : offset;
+}
+
 /** An owner's paint as the canvas takes it: a colour is serialized once. */
 type RunPaint = {
   fill: string | Gradient | Pattern;
@@ -2363,6 +2388,7 @@ export class Txt extends Shape {
       letterSpacing: string,
       style: RunPaint,
       pose: UnitPose | null,
+      range: readonly [number, number] | null = null,
     ) => {
       if (font !== callFont) {
         font = callFont;
@@ -2392,10 +2418,12 @@ export class Txt extends Shape {
         context.lineWidth = lineWidth;
       }
 
-      const shownText = pose
-        ? text.slice(0, Math.ceil(text.length * pose.reveal))
-        : text;
-      if (shownText.length === 0) return;
+      const [start, end] = range ?? [0, text.length];
+      const first = codePointStart(text, Math.floor(start));
+      const last = codePointStart(text, Math.ceil(end));
+      if (last <= first) return;
+      const whole = first === 0 && last === text.length;
+      const shownText = whole ? text : text.slice(first, last);
       const {matrix} = style;
       let {x, y} = pen;
       if (matrix) {
@@ -2417,6 +2445,27 @@ export class Txt extends Shape {
         x = 0;
         y = 0;
       }
+      const clipped = start % 1 !== 0 || end % 1 !== 0;
+      if (!whole) {
+        const at = (offset: number) => {
+          const index = Math.floor(offset);
+          const before = context.measureText(text.slice(0, index)).width;
+          return offset === index
+            ? before
+            : before +
+                (offset - index) *
+                  (context.measureText(text.slice(0, index + 1)).width -
+                    before);
+        };
+        if (clipped) {
+          const left = at(start);
+          context.save();
+          context.beginPath();
+          context.rect(x + left, y - ClipReach, at(end) - left, 2 * ClipReach);
+          context.clip();
+        }
+        x += at(first);
+      }
       if (style.lineWidth <= 0) {
         context.fillText(shownText, x, y);
       } else if (style.strokeFirst) {
@@ -2426,6 +2475,7 @@ export class Txt extends Shape {
         context.fillText(shownText, x, y);
         context.strokeText(shownText, x, y);
       }
+      if (clipped && !whole) context.restore();
       if (scaled) context.restore();
       if (matrix) context.restore();
     };
@@ -2436,6 +2486,7 @@ export class Txt extends Shape {
       );
       const posed = unit === undefined ? undefined : poses?.[unit];
       if (posed && posed.pose.opacity <= 0) continue;
+      const span = unit === undefined ? undefined : moving?.units[unit];
       paint(
         call.anchor.text,
         posed
@@ -2447,6 +2498,15 @@ export class Txt extends Shape {
         letterSpacing,
         paints[owner],
         posed?.pose ?? null,
+        posed &&
+          span &&
+          shownWindow(
+            posed.pose.reveal,
+            span.from,
+            span.to,
+            call.hyphen ? call.start - 1 : call.start,
+            call.anchor.text.length,
+          ),
       );
     }
 
@@ -2461,7 +2521,10 @@ export class Txt extends Shape {
           transitions,
         );
         if (pose.opacity <= 0) continue;
-        for (const part of ghost.snapshot.parts) {
+        const {parts} = ghost.snapshot;
+        const length = parts.reduce((sum, part) => sum + part.text.length, 0);
+        let at = 0;
+        for (const part of parts) {
           paint(
             part.text,
             pose.position.add(part.offset.scale(pose.scale)),
@@ -2469,7 +2532,9 @@ export class Txt extends Shape {
             `${part.run.letterSpacing}px`,
             {...this.runPaintOf(part.run.node), matrix: part.matrix},
             pose,
+            shownWindow(pose.reveal, 0, length, at, part.text.length),
           );
+          at += part.text.length;
         }
       }
     }

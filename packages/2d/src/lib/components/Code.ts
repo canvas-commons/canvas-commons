@@ -213,6 +213,7 @@ interface CodeDrawingInfo {
   ghosts: CodeFragmentDrawingInfo[];
   verticalOffset: number;
   fontHeight: number;
+  measure: (text: string) => number;
 }
 
 const CharacterCells: CodeCells = text => text.length;
@@ -229,6 +230,19 @@ function embeddedPose(
     pose = embeds[i].region.motion.pose(embeds[i].key, pose, transitions);
   }
   return pose;
+}
+
+/** Where the boundary at a fractional character `at` of `text` stands. */
+function edgeAt(
+  text: string,
+  at: number,
+  measure: (text: string) => number,
+): number {
+  const whole = Math.floor(at);
+  const before = measure(text.slice(0, whole));
+  return at === whole
+    ? before
+    : before + (at - whole) * measure(text.slice(whole, whole + 1));
 }
 
 interface SnapshotRun {
@@ -820,6 +834,7 @@ export class Code extends Shape {
         ghosts: [],
         verticalOffset: 0,
         fontHeight: 0,
+        measure: () => 0,
       };
     }
     const layout = this.contentLayout();
@@ -959,6 +974,7 @@ export class Code extends Shape {
       ghosts,
       verticalOffset: font.verticalOffset,
       fontHeight: font.fontHeight,
+      measure: font.measure,
     };
   }
 
@@ -1010,10 +1026,10 @@ export class Code extends Shape {
       }
     }
     for (const info of [...drawingInfo.ghosts, ...drawingInfo.fragments]) {
-      const text = info.text.slice(
-        0,
-        Math.ceil(info.text.length * info.reveal),
-      );
+      const length = info.text.length;
+      const start = info.reveal[0] * length;
+      const end = info.reveal[1] * length;
+      const text = info.text.slice(Math.floor(start), Math.ceil(end));
       if (info.alpha <= 0 || text.length === 0) continue;
       context.save();
       context.globalAlpha *= info.alpha;
@@ -1023,7 +1039,27 @@ export class Code extends Shape {
         context.scale(info.scale, info.scale);
         position = Vector2.zero;
       }
-      drawToken(context, text, position, info.fill, info.time, info.unit);
+      const left = edgeAt(info.text, start, drawingInfo.measure);
+      if (start % 1 !== 0 || end % 1 !== 0) {
+        context.beginPath();
+        context.rect(
+          position.x + left,
+          position.y,
+          edgeAt(info.text, end, drawingInfo.measure) - left,
+          info.characterSize.y,
+        );
+        context.clip();
+      }
+      drawToken(
+        context,
+        text,
+        position.addX(
+          edgeAt(info.text, Math.floor(start), drawingInfo.measure),
+        ),
+        info.fill,
+        info.time,
+        info.unit,
+      );
       context.restore();
     }
 

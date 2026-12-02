@@ -26,7 +26,10 @@ export const TypedTransitions: ContentTransitions<unknown, UnitState> = {
   }),
   incoming: (pose, progress) => ({
     ...pose,
-    reveal: pose.reveal * clampRemap(2 * THIRD, 1, 0, 1, progress),
+    reveal: [
+      pose.reveal[0],
+      pose.reveal[1] * clampRemap(2 * THIRD, 1, 0, 1, progress),
+    ],
   }),
   morph: progress => (progress < THIRD ? 1 : 0),
 };

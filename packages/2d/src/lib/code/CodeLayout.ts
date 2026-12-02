@@ -33,7 +33,7 @@ export interface CodeFragmentDrawingInfo {
   time: number;
   alpha: number;
   scale: number;
-  reveal: number;
+  reveal: readonly [number, number];
   unit: DrawnUnit;
 }
 
@@ -194,6 +194,10 @@ export class CodeLayout implements ContentLayout {
       }
     }
     return [low, offset - this.lineStarts[low]];
+  }
+
+  public lineAt(offset: number): number {
+    return this.point(offset)[0];
   }
 }
 

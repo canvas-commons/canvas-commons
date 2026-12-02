@@ -2,6 +2,14 @@ import {DrawnUnit, SourceSpan, UnitKey, drawnUnit} from '../content';
 import {CodeLayout, CodeLayoutUnit, CodeRegion} from './CodeLayout';
 import {CodePoint} from './CodeRange';
 
+const AtRest = {
+  role: 'staying',
+  progress: 1,
+  change: null,
+  lines: null,
+  shape: null,
+} as const;
+
 /** `point`, counted from the start of a text, in the text that holds it at `origin`. */
 function offsetPoint(
   [row, column]: readonly [number, number],
@@ -74,10 +82,13 @@ export function runState(
   const end: CodePoint = [point[0], point[1] + length];
   return drawnUnit(
     {
-      role: unit.role,
-      progress: unit.progress,
+      ...unit,
       before: subSpan(unit.before, offset, length, point, end),
       after: subSpan(unit.after, offset, length, point, end),
+      change: unit.change && {
+        ...unit.change,
+        offset: unit.change.offset + offset,
+      },
     },
     partOf(unit.span, offset, length, point, end),
   );
@@ -134,10 +145,7 @@ export function layoutUnitState(
       span,
     );
   }
-  return drawnUnit(
-    {role: 'staying', before: span, after: span, progress: 1},
-    span,
-  );
+  return drawnUnit({...AtRest, before: span, after: span}, span);
 }
 
 /** A unit an edit removed, in the drawn code. */
@@ -153,7 +161,7 @@ export function ghostUnitState(
   return drawnUnit(
     ghost
       ? {...ghost, before: shiftSpan(ghost.before, region.from, origin)}
-      : {role: 'leaving', before: null, after: null, progress: 1},
+      : {...AtRest, role: 'leaving', before: null, after: null},
     {from: anchor, to: anchor, start: point, end: point},
   );
 }

@@ -19,14 +19,18 @@ import {
   unitStarts,
 } from './units';
 import {
+  EditShape,
   EditTrips,
+  LinedUnit,
   SourceSpan,
+  UnitChange,
   UnitRole,
   UnitState,
   UnitTrail,
   UnitTrip,
   lineStarts,
   sourceSpan,
+  unitLines,
   unitState,
 } from './unitState';
 
@@ -35,8 +39,11 @@ export interface UnitPose {
   readonly position: Vector2;
   readonly opacity: number;
   readonly scale: number;
-  /** The share of the unit's characters drawn, from the start. */
-  readonly reveal: number;
+  /**
+   * The part `[start, end]` of the unit's characters drawn, as shares of its
+   * length in reading order. A fractional end clips its character.
+   */
+  readonly reveal: readonly [number, number];
 }
 
 /**
@@ -116,6 +123,8 @@ export interface ContentLayout {
   readonly size: Vector2;
   /** Keyed points that are not units and glide with an edit. */
   pivots?(): ReadonlyMap<UnitKey, Vector2>;
+  /** The index of the drawn line that holds `offset`. */
+  lineAt?(offset: number): number;
 }
 
 /** A unit whose text an edit kept, with its offsets before and after. */
@@ -179,7 +188,7 @@ export interface EditMotion<TChange> {
 }
 
 export function restPose(position: Vector2): UnitPose {
-  return {position, opacity: 1, scale: 1, reveal: 1};
+  return {position, opacity: 1, scale: 1, reveal: [0, 1]};
 }
 
 /** An entry that `entryPose` reads, whatever it keys. */
@@ -271,10 +280,10 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       const trip = edits[i].trips.get(key);
       if (trip) {
         return {
-          role: trip.role,
-          before: trip.before,
+          ...trip,
           after: trip.role === 'leaving' ? null : (span ?? trip.after),
           progress: edits[i].progress(),
+          shape: edits[i].shape,
         };
       }
     }
@@ -288,14 +297,18 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       .entries('edits')
       .find(edit => edit.progress === entry.progress);
     const trip = edit?.trips.get(key);
+    const shape = edit?.shape ?? null;
     return unitState(
       trip
-        ? {progress, ...trip}
+        ? {progress, ...trip, shape}
         : {
             progress,
             role: EntryRoles[entry.kind],
             before: null,
             after: null,
+            change: null,
+            lines: null,
+            shape,
           },
     );
   }
@@ -403,7 +416,21 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     const newText = joinText(adapter, rekeyed.units);
     const oldLines = lineStarts(oldText);
     const newLines = lineStarts(newText);
-    const trips = new Map<UnitKey, UnitTrip>();
+    const trips = new Map<UnitKey, Omit<UnitTrip, 'lines'>>();
+    const lined: LinedUnit[] = [];
+    const lineOf = (layout: ContentLayout, offset: number) =>
+      layout.lineAt ? {offset, line: layout.lineAt(offset)} : null;
+    const layout = adapter.layout(rekeyed.units);
+    const unitChange = (index: number, offset: number): UnitChange => {
+      const {from, to, length} = replacements[index];
+      return {
+        offset,
+        removed: to - from,
+        inserted: length,
+        lead: from,
+        trail: oldText.length - to,
+      };
+    };
     const changes = replacements.map(({from, to, length}, i) =>
       adapter.change(
         oldText.slice(from, to),
@@ -422,6 +449,14 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
         role: 'leaving',
         before: sourceSpan(oldLines, part.from, part.to),
         after: null,
+        change: unitChange(part.replacement, part.from - from),
+      });
+      lined.push({
+        key: part.key,
+        role: 'leaving',
+        length: part.to - part.from,
+        before: lineOf(oldLayout, part.from),
+        after: null,
       });
       entries.push(part.key, {
         ...motion,
@@ -433,12 +468,14 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       });
     }
 
-    const layout = adapter.layout(rekeyed.units);
+    let glides = false;
     const move = (key: UnitKey, before: Vector2, rest: Vector2) => {
       const delta = before.sub(drawn(key, rest));
       if (!delta.exactlyEquals(Vector2.zero)) {
         entries.push(key, {...motion, kind: 'moved', delta});
+        return true;
       }
+      return false;
     };
     const survivors: Survivor[] = [];
     let offset = 0;
@@ -449,23 +486,47 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       const before = befores[i];
       if (origin) {
         const after = sourceSpan(newLines, offset, offset + length);
+        const role: UnitRole =
+          origin.inserted !== null
+            ? 'arriving'
+            : origin.moved
+              ? 'moving'
+              : 'staying';
         trips.set(
           key,
           origin.inserted === null
             ? {
-                role: origin.moved ? 'moving' : 'staying',
+                role,
                 before: sourceSpan(
                   oldLines,
                   origin.offset,
                   origin.offset + length,
                 ),
                 after,
+                change: null,
               }
-            : {role: 'arriving', before: null, after},
+            : {
+                role,
+                before: null,
+                after,
+                change: unitChange(
+                  origin.inserted,
+                  offset - rekeyed.starts[origin.inserted],
+                ),
+              },
         );
+        lined.push({
+          key,
+          role,
+          length,
+          before:
+            origin.inserted === null ? lineOf(oldLayout, origin.offset) : null,
+          after: lineOf(layout, offset),
+        });
       }
       if (origin && rest && before) {
-        move(key, before, rest);
+        const moved = move(key, before, rest);
+        if (origin.inserted === null) glides ||= moved;
         if (origin.inserted !== null) {
           entries.push(key, {
             ...motion,
@@ -478,14 +539,38 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       }
       offset += length;
     });
-    this.edits.push('edits', {progress: motion.progress, trips});
+    const lines = oldLayout.lineAt && layout.lineAt ? unitLines(lined) : null;
     for (const [key, before] of ghostsBefore) {
       const ghost = this.outgoing(key);
       if (ghost) {
         move(key, before, this.ghostRest(ghost, layout).position);
       }
     }
-    move(ContentBoxKey, boxBefore, layout.size);
+    glides = move(ContentBoxKey, boxBefore, layout.size) || glides;
+    const roles = [...trips.values()].map(trip => trip.role);
+    const jumps = [...(lines?.values() ?? [])].some(
+      line => line.exit !== null && line.after !== null,
+    );
+    const shape: EditShape = {
+      exits: jumps || roles.includes('leaving'),
+      glides,
+      entries: jumps || roles.includes('arriving'),
+      appends:
+        replacements.length > 0 &&
+        replacements.every(
+          ({from, to}) => from === oldText.length && to === from,
+        ),
+    };
+    this.edits.push('edits', {
+      progress: motion.progress,
+      trips: new Map(
+        [...trips].map(([key, trip]) => [
+          key,
+          {...trip, lines: lines?.get(key) ?? null},
+        ]),
+      ),
+      shape,
+    });
     for (const [key, rest] of layout.pivots?.() ?? []) {
       const before = pivotsBefore.get(key);
       if (before) move(key, before, rest);

@@ -21,6 +21,50 @@ export interface UnitTrail {
   readonly after: SourceSpan | null;
   /** The progress of the edit, or 1 when no edit holds the unit. */
   readonly progress: number;
+  /** Where the unit sits in the text its replacement removes or inserts, or `null` when it stays. */
+  readonly change: UnitChange | null;
+  /** The drawn lines of the unit, or `null` when the layout has no lines. */
+  readonly lines: UnitLines | null;
+  /** What the whole edit does, or `null` when no edit holds the unit. */
+  readonly shape: EditShape | null;
+}
+
+/** Where a unit that an edit removes or inserts sits in its replacement. */
+export interface UnitChange {
+  /** The offset of the unit in the removed or inserted text. */
+  readonly offset: number;
+  readonly removed: number;
+  readonly inserted: number;
+  /** The characters of the source before the replacement. */
+  readonly lead: number;
+  /** The characters of the source after the replacement. */
+  readonly trail: number;
+}
+
+/** The drawn line of a unit before and after an edit. */
+export interface UnitLines {
+  /** The line before the edit, or `null` when the unit arrives. */
+  readonly before: number | null;
+  /** The line after the edit, or `null` when the unit leaves. */
+  readonly after: number | null;
+  /** The unit's line holds the same staying units before and after the edit. */
+  readonly kept: boolean;
+  /** Its share `[start, end]` of the text that hides at its old place, in old reading order. */
+  readonly exit: readonly [number, number] | null;
+  /** Its share `[start, end]` of the text that shows at its new place, in new reading order. */
+  readonly entry: readonly [number, number] | null;
+}
+
+/** Which kinds of change one edit holds. */
+export interface EditShape {
+  /** Some unit hides at its old place. */
+  readonly exits: boolean;
+  /** Some unit or the box moves. */
+  readonly glides: boolean;
+  /** Some unit shows at its new place. */
+  readonly entries: boolean;
+  /** Every replacement of the edit adds text at the end and removes none. */
+  readonly appends: boolean;
 }
 
 /** One unit of a content, as an edit in flight sees it. */
@@ -54,11 +98,94 @@ export interface UnitTrip {
   readonly role: UnitRole;
   readonly before: SourceSpan | null;
   readonly after: SourceSpan | null;
+  readonly change: UnitChange | null;
+  readonly lines: UnitLines | null;
 }
 
 /** The trips of every unit one edit holds. */
 export interface EditTrips extends MotionEntry {
   readonly trips: ReadonlyMap<UnitKey, UnitTrip>;
+  readonly shape: EditShape;
+}
+
+/** A unit of an edit with its drawn lines, as {@link unitLines} reads it. */
+export interface LinedUnit {
+  readonly key: UnitKey;
+  readonly role: UnitRole;
+  readonly length: number;
+  /** Its offset and line before the edit, or `null` when it arrives. */
+  readonly before: {readonly offset: number; readonly line: number} | null;
+  /** Its offset and line after the edit, or `null` when it leaves. */
+  readonly after: {readonly offset: number; readonly line: number} | null;
+}
+
+/** The lines of each unit of one edit: kept lines, and the reading order of what hides and shows. */
+export function unitLines(
+  units: readonly LinedUnit[],
+): Map<UnitKey, UnitLines> {
+  const group = (side: 'before' | 'after') => {
+    const lines = new Map<number, LinedUnit[]>();
+    for (const unit of units) {
+      const place = unit[side];
+      if (!place) continue;
+      const line = lines.get(place.line);
+      if (line) line.push(unit);
+      else lines.set(place.line, [unit]);
+    }
+    return lines;
+  };
+  const oldLines = group('before');
+  const newLines = group('after');
+  const kept = (unit: LinedUnit) => {
+    if (!unit.before || !unit.after) return false;
+    const was = oldLines.get(unit.before.line) ?? [];
+    const is = newLines.get(unit.after.line) ?? [];
+    return (
+      was.length === is.length &&
+      was.every((one, i) => one === is[i] && one.role === 'staying')
+    );
+  };
+  const keptUnits = new Set(units.filter(kept));
+  const jumps = (unit: LinedUnit) =>
+    !keptUnits.has(unit) &&
+    unit.before !== null &&
+    unit.after !== null &&
+    unit.before.line !== unit.after.line;
+  const exits = readingShares(
+    units.filter(unit => unit.role === 'leaving' || jumps(unit)),
+    'before',
+  );
+  const entries = readingShares(
+    units.filter(unit => unit.role === 'arriving' || jumps(unit)),
+    'after',
+  );
+  const lines = new Map<UnitKey, UnitLines>();
+  for (const unit of units) {
+    lines.set(unit.key, {
+      before: unit.before?.line ?? null,
+      after: unit.after?.line ?? null,
+      kept: keptUnits.has(unit),
+      exit: exits.get(unit) ?? null,
+      entry: entries.get(unit) ?? null,
+    });
+  }
+  return lines;
+}
+
+/** Each unit's share of the characters of `units`, in reading order on `side`. */
+function readingShares(
+  units: LinedUnit[],
+  side: 'before' | 'after',
+): Map<LinedUnit, [number, number]> {
+  units.sort((a, b) => (a[side]?.offset ?? 0) - (b[side]?.offset ?? 0));
+  const total = units.reduce((sum, unit) => sum + unit.length, 0) || 1;
+  const shares = new Map<LinedUnit, [number, number]>();
+  let at = 0;
+  for (const unit of units) {
+    shares.set(unit, [at / total, (at + unit.length) / total]);
+    at += unit.length;
+  }
+  return shares;
 }
 
 /** The offset each line of `text` starts at. */

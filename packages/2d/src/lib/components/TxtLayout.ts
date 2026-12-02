@@ -69,6 +69,7 @@ const NoOwners: TxtOwners = {pivots: () => new Map(), matrix: () => null};
 interface LinePiece {
   readonly piece: PlacedPiece;
   readonly line: PlacedLine;
+  readonly ordinal: number;
 }
 
 /** The pieces of a placement in source order. */
@@ -76,9 +77,9 @@ class PieceIndex {
   private readonly pieces: LinePiece[] = [];
 
   public constructor(placed: PlacedParagraph) {
-    for (const line of placed.lines) {
-      for (const piece of line.pieces) this.pieces.push({piece, line});
-    }
+    placed.lines.forEach((line, ordinal) => {
+      for (const piece of line.pieces) this.pieces.push({piece, line, ordinal});
+    });
     this.pieces.sort((a, b) => a.piece.sourceStart - b.piece.sourceStart);
   }
 
@@ -111,6 +112,11 @@ class PieceIndex {
           ? end
           : rangeExtentOf(piece, offset, offset).left;
     return new Vector2(x, line.baseline);
+  }
+
+  /** The ordinal of the line that draws the boundary at `offset`. */
+  public lineAt(offset: number): number {
+    return this.pieces[this.indexAt(offset)]?.ordinal ?? 0;
   }
 
   public *between(from: number, to: number): Iterable<LinePiece> {
@@ -228,6 +234,12 @@ export class TxtLayout implements ContentLayout {
   public position(key: UnitKey): Vector2 | undefined {
     const start = this.index.keys.get(key);
     return start === undefined ? undefined : this.caret(start);
+  }
+
+  public lineAt(offset: number): number {
+    return this.placed
+      ? indexOf(this.placed).lineAt(this.paragraphOffset(offset))
+      : 0;
   }
 
   public caret(offset: number): Vector2 {

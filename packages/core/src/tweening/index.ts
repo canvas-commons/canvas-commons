@@ -4,6 +4,7 @@
  * @packageDocumentation
  */
 
+export * from './arcLerp';
 export * from './interpolationFunctions';
 export * from './spring';
 export * from './timingFunctions';

@@ -27,9 +27,9 @@ function region(x: number, y: number, size = SIZE): Region {
   };
 }
 
-function matchesBrowser(image: PNG, y: number) {
-  const svg = crop(image, region(-480, y));
-  const browser = crop(image, region(480, y));
+function matchesBrowser(image: PNG, y: number, x = 480) {
+  const svg = crop(image, region(-x, y));
+  const browser = crop(image, region(x, y));
   expect(strayInk(svg, browser)).toBeLessThan(MAX_STRAY);
   expect(strayInk(browser, svg)).toBeLessThan(MAX_STRAY);
 }
@@ -71,5 +71,18 @@ describe('svg-nested', () => {
 
   test('a nested viewport with visible overflow does not clip', () => {
     matchesBrowser(last, 360);
+  });
+
+  test('percentages resolve against the parent viewport', () => {
+    matchesBrowser(last, -360, 160);
+  });
+
+  test('a zero-width viewport draws nothing', () => {
+    expect(countForeground(crop(last, region(-800, -360)), WHITE)).toBe(0);
+    matchesBrowser(last, -360, 800);
+  });
+
+  test('a viewBox keeps its aspect ratio as preserveAspectRatio says', () => {
+    matchesBrowser(last, 0, 160);
   });
 });

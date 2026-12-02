@@ -499,6 +499,7 @@ export class SVG extends Shape {
         svgRoot,
         rootTransform,
         SVG.getElementStyle(svgRoot, {}),
+        viewBox.size,
       ),
     );
 
@@ -563,13 +564,14 @@ export class SVG extends Shape {
   private static getElementTransformation(
     element: SVGGraphicsElement,
     parentTransform: DOMMatrix,
+    viewport: Vector2,
   ) {
     const transform = element.transform.baseVal.consolidate();
     const transformMatrix = (
       transform ? parentTransform.multiply(transform.matrix) : parentTransform
     ).translate(
-      SVG.parseNumberAttribute(element, 'x'),
-      SVG.parseNumberAttribute(element, 'y'),
+      SVG.parseLengthAttribute(element, 'x', viewport.width),
+      SVG.parseLengthAttribute(element, 'y', viewport.height),
     );
     return transformMatrix;
   }
@@ -677,12 +679,14 @@ export class SVG extends Shape {
    * @param svgRoot - The SVG root ("svg" tag) of the element.
    * @param parentTransform - The transformation matrix applied to the parent.
    * @param inheritedStyle - The style of the current SVG `element` that the children should inherit.
+   * @param viewport - The size of the nearest viewport, which percentages refer to.
    */
   private static *extractGroupNodes(
     element: SVGElement,
     svgRoot: Element,
     parentTransform: DOMMatrix,
     inheritedStyle: ShapeProps,
+    viewport: Vector2,
   ): Generator<SVGShapeData> {
     for (const child of element.children) {
       if (!(child instanceof SVGGraphicsElement)) continue;
@@ -692,6 +696,7 @@ export class SVG extends Shape {
         svgRoot,
         parentTransform,
         inheritedStyle,
+        viewport,
       );
     }
   }
@@ -705,36 +710,44 @@ export class SVG extends Shape {
     svgRoot: Element,
     transformMatrix: DOMMatrix,
     style: ShapeProps,
+    parentViewport: Vector2,
   ): Generator<SVGShapeData> {
-    const vb = element.hasAttribute('viewBox') ? element.viewBox.baseVal : null;
-    const width = SVG.parseNumberAttribute(element, 'width') || vb?.width || 0;
-    const height =
-      SVG.parseNumberAttribute(element, 'height') || vb?.height || 0;
+    const width = SVG.parseLengthAttribute(
+      element,
+      'width',
+      parentViewport.width,
+      '100%',
+    );
+    const height = SVG.parseLengthAttribute(
+      element,
+      'height',
+      parentViewport.height,
+      '100%',
+    );
 
     let viewport = new DOMMatrix();
-    if (vb) {
-      viewport = viewport
-        .scale(
-          vb.width > 0 ? width / vb.width : 1,
-          vb.height > 0 ? height / vb.height : 1,
-        )
-        .translate(-vb.x, -vb.y);
+    let viewportSize = new Vector2(width, height);
+    if (element.hasAttribute('viewBox')) {
+      const vb = element.viewBox.baseVal;
+      if (vb.width <= 0 || vb.height <= 0) return;
+      viewport = SVG.viewBoxTransform(
+        new BBox(vb.x, vb.y, vb.width, vb.height),
+        new Vector2(width, height),
+        element.getAttribute('preserveAspectRatio'),
+      );
+      viewportSize = new Vector2(vb.width, vb.height);
     }
 
     const overflow = SVG.getPresentationProperty(element, 'overflow');
-    const clips =
-      element.hasAttribute('width') &&
-      element.hasAttribute('height') &&
-      width > 0 &&
-      height > 0 &&
-      overflow !== 'visible' &&
-      overflow !== 'auto';
+    const clips = overflow !== 'visible' && overflow !== 'auto';
+    if (clips && (width <= 0 || height <= 0)) return;
     if (!clips) {
       yield* SVG.extractGroupNodes(
         element,
         svgRoot,
         transformMatrix.multiply(viewport),
         style,
+        viewportSize,
       );
       return;
     }
@@ -755,10 +768,52 @@ export class SVG extends Shape {
       svgRoot,
       new DOMMatrix().translate(-width / 2, -height / 2).multiply(viewport),
       style,
+      viewportSize,
     );
     for (const shape of shapes) {
       yield {id: shape.id, type: Rect, props: clip, children: [shape]};
     }
+  }
+
+  /** Map a viewBox onto a viewport the way `preserveAspectRatio` says. */
+  private static viewBoxTransform(
+    viewBox: BBox,
+    size: Vector2,
+    preserveAspectRatio: string | null,
+  ): DOMMatrix {
+    const [align = 'xMidYMid', fit = 'meet'] = (preserveAspectRatio ?? '')
+      .trim()
+      .split(/\s+/)
+      .filter(word => word !== '' && word !== 'defer');
+    let scale = size.div(viewBox.size);
+    if (align !== 'none') {
+      const uniform =
+        fit === 'slice'
+          ? Math.max(scale.x, scale.y)
+          : Math.min(scale.x, scale.y);
+      scale = new Vector2(uniform);
+    }
+    const slack = size.sub(viewBox.size.mul(scale));
+    const [, alignX, alignY] =
+      align.match(/^x(Min|Mid|Max)Y(Min|Mid|Max)$/) ?? [];
+    const share = (part: string | undefined) =>
+      part === 'Mid' ? 0.5 : part === 'Max' ? 1 : 0;
+    return new DOMMatrix()
+      .translate(slack.x * share(alignX), slack.y * share(alignY))
+      .scale(scale.x, scale.y)
+      .translate(-viewBox.x, -viewBox.y);
+  }
+
+  /** Parse a length attribute, resolving a percentage against `reference`. */
+  private static parseLengthAttribute(
+    element: SVGElement,
+    name: string,
+    reference: number,
+    fallback = '0',
+  ): number {
+    const value = (element.getAttribute(name) ?? fallback).trim();
+    const number = parseFloat(value);
+    return value.endsWith('%') ? (number / 100) * reference : number;
   }
 
   /**
@@ -781,23 +836,38 @@ export class SVG extends Shape {
    * @param svgRoot - The SVG root ("svg" tag) of the element.
    * @param parentTransform - The transformation matrix applied to the parent.
    * @param inheritedStyle - The style of the parent SVG element that the element should inherit.
+   * @param viewport - The size of the nearest viewport, which percentages refer to.
    */
   private static *extractElementNodes(
     child: SVGGraphicsElement,
     svgRoot: Element,
     parentTransform: DOMMatrix,
     inheritedStyle: ShapeProps,
+    viewport: Vector2,
   ): Generator<SVGShapeData> {
     const transformMatrix = SVG.getElementTransformation(
       child,
       parentTransform,
+      viewport,
     );
     const style = SVG.getElementStyle(child, inheritedStyle);
     const id = child.id ?? '';
     if (child.tagName === 'g') {
-      yield* SVG.extractGroupNodes(child, svgRoot, transformMatrix, style);
+      yield* SVG.extractGroupNodes(
+        child,
+        svgRoot,
+        transformMatrix,
+        style,
+        viewport,
+      );
     } else if (child.tagName === 'svg' && child instanceof SVGSVGElement) {
-      yield* SVG.extractViewportNodes(child, svgRoot, transformMatrix, style);
+      yield* SVG.extractViewportNodes(
+        child,
+        svgRoot,
+        transformMatrix,
+        style,
+        viewport,
+      );
     } else if (child.tagName === 'use') {
       const hrefElement = svgRoot.querySelector(
         (child as SVGUseElement).href.baseVal,
@@ -812,6 +882,7 @@ export class SVG extends Shape {
         svgRoot,
         transformMatrix,
         inheritedStyle,
+        viewport,
       );
     } else if (child.tagName === 'path') {
       const data = child.getAttribute('d');

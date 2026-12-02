@@ -65,8 +65,10 @@ export default makeScene2D(function* (view) {
 
 Every edit returns the ranges it changes. `leaving` holds the ranges of the old
 text that the edit removes or replaces, and `arriving` the ranges of the new
-text that it inserts or replaces. Both are offsets into the text of the node
-that was edited. `progress` is a signal that goes from 0 to 1 as the edit plays.
+text that it inserts or replaces. `moving` holds each piece of text the edit
+carries to another place, with its range `before` and `after`. All are offsets
+into the text of the node that was edited. `progress` is a signal that goes from
+0 to 1 as the edit plays.
 
 ```tsx
 makeScene2D(function* (view) {
@@ -92,7 +94,11 @@ makeScene2D(function* (view) {
 The `transitions` property of a `Txt` node changes how its edits look. It takes
 the hooks `incoming`, `outgoing`, `move` and `morph`, which override
 `Txt.defaultTransitions`. An edit can pass its own transitions as the last
-argument, and they override both.
+argument, and they override both. Each hook also gets the unit, a word of the
+text: its `role` in the edit, and its span `before` and `after` it. A word that
+an edit only reorders, such as `hello` when "hello world" becomes "world hello",
+has the role `moving` and travels to its new place. Give the node or one edit
+`differ: ReplacingDiffer` to fade it instead, as on `Code`.
 
 ```tsx editor
 import {Txt, makeScene2D} from '@canvas-commons/2d';

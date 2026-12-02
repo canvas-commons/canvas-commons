@@ -19,13 +19,6 @@ import {
   unwrap,
   useLogger,
 } from '@canvas-commons/core';
-import {LiteElement} from 'mathjax-full/js/adaptors/lite/Element.js';
-import {liteAdaptor} from 'mathjax-full/js/adaptors/liteAdaptor.js';
-import {RegisterHTMLHandler} from 'mathjax-full/js/handlers/html.js';
-import {TeX} from 'mathjax-full/js/input/tex.js';
-import {AllPackages} from 'mathjax-full/js/input/tex/AllPackages.js';
-import {mathjax} from 'mathjax-full/js/mathjax.js';
-import {SVG} from 'mathjax-full/js/output/svg.js';
 import {OptionList} from 'mathjax-full/js/util/Options.js';
 import {
   ContentTransitions,
@@ -41,69 +34,26 @@ import {
 import {cloneable, computed, initial, parser, signal} from '../decorators';
 import {alignSequences} from '../utils/diff';
 import {RecentCache} from '../utils/RecentCache';
+import {
+  applyReplacements,
+  morph,
+  resolveSlots,
+  type LatexEditFragment,
+  type LatexEditGenerator,
+} from './latexEdit';
 import {NoDelta, turnDelta} from './layoutMotion';
 import {Node} from './Node';
 import {Path} from './Path';
 import {Rect} from './Rect';
 import {SVGDocument, SVG as SVGNode, SVGProps, SVGShapeData} from './SVG';
+import {MAX_TEX_REPAIRS, balanceTex, convertTex, repairTex} from './texToSVG';
 import {Txt} from './Txt';
 
-const Adaptor = liteAdaptor();
-RegisterHTMLHandler(Adaptor);
-
-const SvgOutputJax = new SVG({fontCache: 'local'});
-const JaxDocument = mathjax.document('', {
-  // eslint-disable-next-line @typescript-eslint/naming-convention
-  InputJax: new TeX({packages: AllPackages}),
-  // eslint-disable-next-line @typescript-eslint/naming-convention
-  OutputJax: SvgOutputJax,
-});
-
-// MathJax sizes the root <svg> in `ex` of its own font. A browser resolves `ex`
-// from the x-height of the container font, which differs between platforms.
-const EX_TO_EM = SvgOutputJax.font.params.x_height;
-
-function rootExToEm(svg: string): string {
-  const rootTagEnd = svg.indexOf('>') + 1;
-  const rootTag = svg
-    .slice(0, rootTagEnd)
-    .replace(
-      /(-?[\d.]+)ex/g,
-      (_, value: string) => `${Number(value) * EX_TO_EM}em`,
-    );
-  return rootTag + svg.slice(rootTagEnd);
-}
+export {fade, morph, partialFade} from './latexEdit';
+export type {LatexEditFragment, LatexEditGenerator} from './latexEdit';
 
 // A reactive tex makes a new formula on every frame it changes.
 const MAX_FORMULAS = 256;
-
-// The pixels per ex that MathJax lays out with when the options name none.
-const MATHJAX_EX = 8;
-
-// MathJax gives a formula with tags the width of its container and leaves the
-// overflow of its nested viewports to a stylesheet. A Latex node is as wide as
-// MathJax needs to center the formula clear of its tags.
-function fitContainer(container: LiteElement, ex: number) {
-  const [root, ...viewports] = Adaptor.tags(container, 'svg');
-  if (!root || Adaptor.getAttribute(root, 'width') !== '100%') return;
-
-  const width = parseFloat(Adaptor.getStyle(root, 'min-width'));
-  const height = parseFloat(Adaptor.getAttribute(root, 'height'));
-  Adaptor.setAttribute(root, 'width', `${width}ex`);
-  Adaptor.setAttribute(root, 'viewBox', `0 0 ${width * ex} ${height * ex}`);
-  for (const viewport of viewports) {
-    Adaptor.setAttribute(viewport, 'overflow', 'visible');
-  }
-}
-
-function convertTex(tex: string, options: OptionList): string {
-  const container: LiteElement = JaxDocument.convert(tex, options);
-  fitContainer(
-    container,
-    typeof options.ex === 'number' ? options.ex : MATHJAX_EX,
-  );
-  return rootExToEm(Adaptor.innerHTML(container));
-}
 
 /** The tex of the fragments on each side of a change. */
 export interface LatexChange {
@@ -149,66 +99,6 @@ export interface LatexProps extends Omit<SVGProps, 'svg'> {
   renderProps?: SignalValue<OptionList>;
   fragmentTransition?: SignalValue<LatexTransition>;
   debugFragments?: SignalValue<boolean>;
-}
-
-/**
- * Both states of the sub-tex occupying one slot of an {@link Latex.edit}
- * template.
- */
-export interface LatexEditFragment {
-  before: string;
-  after: string;
-  transition?: LatexTransition;
-}
-
-export interface LatexEditGenerator {
-  (
-    strings: TemplateStringsArray,
-    ...fragments: LatexEditFragment[]
-  ): ThreadGenerator;
-}
-
-/**
- * Create an edit fragment whose glyphs morph into their replacements.
- *
- * @remarks
- * An empty `before` inserts the fragment and an empty `after` removes it.
- *
- * @param before - The sub-tex to change from.
- * @param after - The sub-tex to change to.
- */
-export function morph(before: string, after: string): LatexEditFragment {
-  return {before, after, transition: 'morph'};
-}
-
-/**
- * Create an edit fragment that crosses over with its replacement.
- *
- * @remarks
- * Glyphs the two states share fade with the rest; use {@link partialFade} to
- * keep them. An empty `before` inserts the fragment and an empty `after` removes
- * it.
- *
- * @param before - The sub-tex to change from.
- * @param after - The sub-tex to change to.
- */
-export function fade(before: string, after: string): LatexEditFragment {
-  return {before, after, transition: 'fade'};
-}
-
-/**
- * Create an edit fragment whose replaced glyphs cross over while the rest move.
- *
- * @remarks
- * Glyphs the two states share travel to their new place instead of fading, so
- * `x^2` becoming `y^2` keeps its exponent. An empty `before` inserts the
- * fragment and an empty `after` removes it.
- *
- * @param before - The sub-tex to change from.
- * @param after - The sub-tex to change to.
- */
-export function partialFade(before: string, after: string): LatexEditFragment {
-  return {before, after, transition: 'partialFade'};
 }
 
 const LABEL_SIZE = 16;
@@ -406,17 +296,6 @@ function glyphLook({props, children}: SVGShapeData): string {
 
 function sameGlyphs(a: readonly LatexGlyph[], b: readonly LatexGlyph[]) {
   return a.length === b.length && a.every((glyph, i) => glyph.id === b[i].id);
-}
-
-const MAX_TEX_REPAIRS = 4;
-
-function repairTex(tex: string, error: string): string | null {
-  if (/^Missing (argument for|superscript or subscript)/.test(error)) {
-    return `${tex}{\\quad}`;
-  }
-
-  const unclosed = error.match(/^Missing \\end\{(.*?)\}/);
-  return unclosed ? `${tex}\\end{${unclosed[1]}}` : null;
 }
 
 /**
@@ -787,23 +666,7 @@ export class Latex extends SVGNode {
   }
 
   private subTexToSVG(subTex: string) {
-    let tex = subTex.trim();
-    if (tex === '\\substack') tex = '\\quad';
-
-    const numLeft = tex.match(/\\left[()[\]|.\\]/g)?.length ?? 0;
-    const numRight = tex.match(/\\right[()[\]|.\\]/g)?.length ?? 0;
-    if (numLeft !== numRight) {
-      tex = tex.replace(/\\left/g, '\\big').replace(/\\right/g, '\\big');
-    }
-
-    const bracesLeft = tex.match(/((?<!\\)|(?<=\\\\)){/g)?.length ?? 0;
-    const bracesRight = tex.match(/((?<!\\)|(?<=\\\\))}/g)?.length ?? 0;
-
-    if (bracesLeft < bracesRight) {
-      tex = '{'.repeat(bracesRight - bracesLeft) + tex;
-    } else if (bracesRight < bracesLeft) {
-      tex += '}'.repeat(bracesLeft - bracesRight);
-    }
+    let tex = balanceTex(subTex);
 
     // A fragment is a piece of a formula, so it can be missing the arguments or
     // the `\end` that its commands need. MathJax names what it wants, which
@@ -1275,52 +1138,10 @@ export class Latex extends SVGNode {
   @threadable()
   public *replace(time: number, ...replacements: LatexEditFragment[]) {
     yield* this.tweenEdit(
-      this.applyReplacements(this.tex(), replacements),
+      applyReplacements(this.tex(), replacements),
       time,
       easeInOutCubic,
     );
-  }
-
-  private applyReplacements(
-    parts: string[],
-    replacements: LatexEditFragment[],
-  ): LatexEditFragment[] {
-    const pending = replacements.filter(({before}) => before.length > 0);
-    const slots: LatexEditFragment[] = [];
-
-    for (const part of parts) {
-      let rest = part;
-      let matched = true;
-      while (matched && rest.length > 0) {
-        matched = false;
-        for (const [index, replacement] of pending.entries()) {
-          const at = rest.indexOf(replacement.before);
-          if (at === -1) continue;
-
-          pending.splice(index, 1);
-          if (at > 0) {
-            slots.push(morph(rest.slice(0, at), rest.slice(0, at)));
-          }
-          slots.push(replacement);
-          rest = rest.slice(at + replacement.before.length);
-          matched = true;
-          break;
-        }
-      }
-      if (rest.length > 0) {
-        slots.push(morph(rest, rest));
-      }
-    }
-
-    for (const {before} of pending) {
-      useLogger().warn({
-        message: `Latex: "${before}" does not occur in the current formula, or spans two of its parts.`,
-        object: {formula: parts},
-      });
-    }
-
-    slots.push(...replacements.filter(({before}) => before.length === 0));
-    return slots;
   }
 
   @threadable()
@@ -1329,8 +1150,8 @@ export class Latex extends SVGNode {
     time: number,
     timingFunction: TimingFunction,
   ) {
-    const source = Latex.resolveSlots(slots, 'before');
-    const target = Latex.resolveSlots(slots, 'after');
+    const source = resolveSlots(slots, 'before');
+    const target = resolveSlots(slots, 'after');
     const sourceTex = source.map(({tex}) => tex);
     const targetTex = target.map(({tex}) => tex);
 
@@ -1363,15 +1184,6 @@ export class Latex extends SVGNode {
       time,
       timingFunction,
     );
-  }
-
-  private static resolveSlots(
-    slots: LatexEditFragment[],
-    state: 'before' | 'after',
-  ): {slot: number; tex: string}[] {
-    return slots
-      .map((fragment, slot) => ({slot, tex: fragment[state]}))
-      .filter(({tex}) => tex.trim().length > 0);
   }
 
   /**

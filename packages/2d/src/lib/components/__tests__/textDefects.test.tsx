@@ -294,6 +294,25 @@ describe('Txt autoSize', () => {
     ]);
     expect(larger.textLines().height).toBe(78);
   });
+
+  it('paints a span that replaces another with the same text', () => {
+    const fitted = new DrawProbe({
+      fontSize: 20,
+      lineHeight: 20,
+      width: 200,
+      height: 40,
+      fill: 'black',
+      autoSize: true,
+      children: ['ab ', new Txt({text: 'cd'})],
+    });
+    add(fitted);
+    fillCalls(fitted);
+    fitted.children(['ab ', new Txt({fill: 'red', text: 'cd'})]);
+    expect(fillCalls(fitted).map(call => [call.text, call.fillStyle])).toEqual([
+      ['ab ', 'rgb(0 0 0)'],
+      ['cd', 'rgb(255 0 0)'],
+    ]);
+  });
 });
 
 describe('Txt open defect and known limits', () => {

@@ -3882,6 +3882,9 @@ export class Txt extends Shape {
     for (const run of runs) {
       key.push(
         run.kind,
+        run.owner,
+        run.paint.node,
+        run.paint.leaf,
         run.metrics.font,
         run.metrics.letterSpacing,
         run.kind === 'text' ? run.text : run.width,

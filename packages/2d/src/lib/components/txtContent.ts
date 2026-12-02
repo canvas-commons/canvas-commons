@@ -1,4 +1,3 @@
-import {Vector2, clampRemap} from '@canvas-commons/core';
 import {RawCodeFragment} from '../code/CodeFragment';
 import {
   ContentPieces,
@@ -6,8 +5,11 @@ import {
   ContentUnit,
   DefaultEditDiffer,
   EditDiffer,
+  FadeTransitions,
   Move,
   Splice,
+  TypedTransitions,
+  UnitState,
   createUnitKey,
   defaultTokenize,
 } from '../content';
@@ -218,19 +220,18 @@ export function txtSplices(
   });
 }
 
-/** Fade the old text out and the new text in, while the rest glides. */
+/** The look of an edit: typed when it only appends, faded line by line otherwise. */
+function lookOf(unit: UnitState): ContentTransitions<unknown, UnitState> {
+  return unit.shape?.appends ? TypedTransitions : FadeTransitions;
+}
+
+/** Type edits that only append and fade the others; see {@link TypedTransitions} and {@link FadeTransitions}. */
 export const DefaultTxtTransitions: TxtTransitions = {
-  incoming: (pose, progress) => ({
-    ...pose,
-    opacity: pose.opacity * clampRemap(0.25, 1, 0, 1, progress),
-  }),
-  outgoing: (pose, progress) => ({
-    ...pose,
-    opacity: pose.opacity * clampRemap(0, 0.75, 1, 0, progress),
-  }),
-  move: (pose, progress, delta) => ({
-    ...pose,
-    position: pose.position.add(Vector2.lerp(delta, Vector2.zero, progress)),
-  }),
+  incoming: (pose, progress, change, unit) =>
+    lookOf(unit).incoming(pose, progress, change, unit),
+  outgoing: (pose, progress, change, unit) =>
+    lookOf(unit).outgoing(pose, progress, change, unit),
+  move: (pose, progress, delta, unit) =>
+    lookOf(unit).move(pose, progress, delta, unit),
   morph: progress => 1 - progress,
 };

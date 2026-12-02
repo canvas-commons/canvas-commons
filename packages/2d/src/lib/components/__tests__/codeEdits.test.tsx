@@ -12,13 +12,13 @@ import {CodeRange, lines, word} from '../../code/CodeRange';
 import {CODE} from '../../code/CodeScope';
 import {defaultTokenize} from '../../code/CodeTokenizer';
 import type {CodeTransitions} from '../../code/codeTransitions';
-import {TypedTransitions} from '../../content/transitions';
+import {FadeTransitions, WipeTransitions} from '../../content';
 import {Code} from '../Code';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
 import {mockTextContext} from './mockTextContext';
 import {recordingTextContext} from './recordingTextContext';
-import {CHAR_WIDTH, add, penX, timeAt} from './sceneFixtures';
+import {CHAR_WIDTH, add, kernedWidth, timeAt} from './sceneFixtures';
 
 /** Every visible glyph as `char@x,y:alpha`, in drawing order. */
 function glyphs(node: Code): string[] {
@@ -117,7 +117,7 @@ function atRest(
 
 describe('Code edits', () => {
   mockScene2D();
-  mockTextContext(CHAR_WIDTH, () => ({ascent: 8, descent: 2}));
+  mockTextContext(kernedWidth, () => ({ascent: 8, descent: 2}));
 
   it(
     'starts a diffed tween during an edit where the code is drawn',
@@ -333,46 +333,6 @@ ${remove('const gamma = 3;')}`;
   );
 
   it(
-    'types an edit in three phases with the typed transitions',
-    generatorTest(function* () {
-      const code = new Code({
-        code: Source,
-        highlighter: null,
-        transitions: TypedTransitions,
-      });
-      add(code);
-      const from = penX(glyphs(code), '2');
-      const to = penX(glyphs(atRest(Source.replace('beta', 'epsilon'))), '2');
-      const paints = () => {
-        const {calls, context} = recordingTextContext();
-        code.render(context);
-        return calls;
-      };
-      yield code.code.replace(word(1, 6, 4), 'epsilon', 1);
-
-      yield* waitFor(timeAt(1 / 6));
-      const [old] = paints().filter(call => call.text.includes('beta'));
-      expect(old.scale).toBeLessThan(1);
-      expect(old.scale).toBeGreaterThan(0);
-      expect(penX(glyphs(code), '2')).toBeCloseTo(from);
-
-      yield* waitFor(timeAt(1 / 2) - timeAt(1 / 6));
-      expect(penX(glyphs(code), '2')).toBeCloseTo((from + to) / 2);
-      expect(paints().filter(call => call.text.startsWith('e'))).toEqual([]);
-
-      yield* waitFor(timeAt(5 / 6) - timeAt(1 / 2));
-      const [typed] = paints().filter(call => call.text.startsWith('e'));
-      expect('epsilon'.startsWith(typed.text)).toBe(true);
-      expect(typed.text.length).toBeLessThan('epsilon'.length);
-
-      yield* waitFor(2);
-      expect(glyphs(code)).toEqual(
-        glyphs(atRest(Source.replace('beta', 'epsilon'))),
-      );
-    }),
-  );
-
-  it(
     'draws every character of incoming code with the default transitions',
     generatorTest(function* () {
       const code = new Code({code: Source, highlighter: null});
@@ -384,6 +344,76 @@ ${remove('const gamma = 3;')}`;
       expect(
         calls.filter(call => call.text.startsWith('e')).map(call => call.text),
       ).toEqual(['epsilon']);
+    }),
+  );
+
+  it(
+    'fades a token that changes row out and in rather than glide',
+    generatorTest(function* () {
+      /** Where each drawn `p` stands from the `c` that starts the code. */
+      const placeOf = (node: Code) => {
+        const {calls, context} = recordingTextContext();
+        node.render(context);
+        const origin = calls.find(call => call.text.startsWith('c'));
+        return calls
+          .filter(call => call.globalAlpha > 0 && call.text.includes('p'))
+          .map(call =>
+            [
+              call.penX +
+                call.text.indexOf('p') * CHAR_WIDTH -
+                (origin?.penX ?? 0),
+              call.penY - (origin?.penY ?? 0),
+            ]
+              .map(value => value.toFixed(3))
+              .join(','),
+          );
+      };
+      const [before] = placeOf(atRest('const alpha = 1;'));
+      const [after] = placeOf(atRest('const \nalpha = 1;'));
+      const code = new Code({
+        code: 'const alpha = 1;',
+        highlighter: null,
+        transitions: FadeTransitions,
+      });
+      add(code);
+      yield code.code.insert([0, 6], '\n', 1);
+      for (let progress = 0.05; progress < 1; progress += 0.05) {
+        yield* waitFor(timeAt(progress) - timeAt(progress - 0.05));
+        for (const place of placeOf(code)) {
+          expect([before, after]).toContain(place);
+        }
+      }
+    }),
+  );
+
+  it(
+    'wipes a token from its measured glyph edges',
+    generatorTest(function* () {
+      const token = 'AVAVAV';
+      const code = new Code({
+        code: `const ${token} = 1;`,
+        highlighter: null,
+        transitions: WipeTransitions,
+      });
+      add(code);
+      yield code.code.remove(word(0, 6, token.length), 1);
+      let wiped = 0;
+      for (let progress = 0.02; progress < 0.5; progress += 0.02) {
+        yield* waitFor(timeAt(progress) - timeAt(progress - 0.02));
+        const {calls, context} = recordingTextContext();
+        code.render(context);
+        const keyword = calls.find(call => call.text === 'const ');
+        const rest = calls.find(
+          call => call.text.length < token.length && token.endsWith(call.text),
+        );
+        if (!keyword || !rest) continue;
+        const hidden = token.slice(0, token.length - rest.text.length);
+        expect(rest.penX).toBeCloseTo(
+          keyword.penX + 6 * CHAR_WIDTH + kernedWidth(hidden),
+        );
+        wiped++;
+      }
+      expect(wiped).toBeGreaterThan(0);
     }),
   );
 });

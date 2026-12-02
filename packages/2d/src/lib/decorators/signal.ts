@@ -7,7 +7,10 @@ import {
   TimingFunction,
   useLogger,
 } from '@canvas-commons/core';
-import {makeSignalExtensions} from '../utils/makeSignalExtensions';
+import {
+  hasConventionMethod,
+  makeSignalExtensions,
+} from '../utils/makeSignalExtensions';
 import {addInitializer, initialize} from './initializers';
 
 export interface PropertyMetadata<T> {
@@ -121,7 +124,13 @@ export function signal<T>(): PropertyDecorator {
     const meta = getPropertyMetaOrCreate<T>(target, key);
     addInitializer(target, (instance: any) => {
       let initial: SignalValue<T> = meta.default!;
-      const defaultMethod = instance[`getDefault${capitalize(key as string)}`];
+      const defaultMethod = hasConventionMethod(
+        instance,
+        'getDefault',
+        key as string,
+      )
+        ? instance[`getDefault${capitalize(key as string)}`]
+        : undefined;
       if (defaultMethod) {
         initial = () => defaultMethod.call(instance, meta.default);
       }

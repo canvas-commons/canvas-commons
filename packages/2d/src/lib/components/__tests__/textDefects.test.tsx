@@ -1,3 +1,4 @@
+import {Vector2} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
 import {Txt, TxtProps} from '../Txt';
 import {referenceVisualIndexes} from './bidiReference';
@@ -226,6 +227,40 @@ describe('Txt consumers and the alignment box', () => {
       ['pack', -35, 40],
       ['my', 5, 20],
       ['box', 40, 30],
+    ]);
+  });
+});
+
+describe('Txt span glyphs', () => {
+  mockScene2D();
+  failOnSceneErrors();
+  fakeFont();
+
+  it('bounds a span inside a word by its own glyphs', () => {
+    const span = new Txt({text: 'n'});
+    const root = new Txt({
+      fontSize: 20,
+      lineHeight: 20,
+      children: ['inter', span, 'national'],
+    });
+    add(root);
+    expect(span.size()).toEqual(new Vector2(10, 20));
+    expect(span.cacheBBox().center.x).toBe(55 - root.size().x / 2);
+  });
+
+  it('paints the hyphen of a broken word with the span it ends', () => {
+    const root = new DrawProbe({
+      fontSize: 20,
+      lineHeight: 20,
+      width: 70,
+      fill: 'black',
+      children: [new Txt({fill: 'red', text: 'extra­'}), 'ordinary'],
+    });
+    add(root);
+    expect(fillCalls(root).map(call => [call.text, call.fillStyle])).toEqual([
+      ['extra', 'rgb(255 0 0)'],
+      ['-', 'rgb(255 0 0)'],
+      ['ordinary', 'rgb(0 0 0)'],
     ]);
   });
 });

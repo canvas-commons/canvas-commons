@@ -2232,10 +2232,16 @@ export class Txt extends Shape {
     paragraph: OwnedParagraph,
     text: string,
     start: number,
+    hyphen = false,
   ): number {
     const spans = paragraph.content.ownerSpans;
-    // Whitespace has no ink of its own; it takes the ink of the run ahead.
-    const at = text.trim() === '' ? start + text.length : start;
+    // Whitespace has no ink of its own; it takes the ink of the run ahead. A
+    // hyphen takes the ink of the run it ends.
+    const at = hyphen
+      ? start - 1
+      : text.trim() === ''
+        ? start + text.length
+        : start;
     return Txt.ownerIndexAt(spans, Math.min(at, spans[spans.length - 1].start));
   }
 
@@ -2683,7 +2689,12 @@ export class Txt extends Shape {
         paragraph.seams,
       ).map(call => ({
         call,
-        owner: Txt.paintOwnerOf(paragraph, call.anchor.text, call.start),
+        owner: Txt.paintOwnerOf(
+          paragraph,
+          call.anchor.text,
+          call.start,
+          call.hyphen,
+        ),
         letterSpacing: `${call.anchor.metrics.letterSpacing}px`,
       }));
     const entry = paragraph.placed.find(one => one.placed === placed);
@@ -2918,7 +2929,12 @@ export class Txt extends Shape {
       plan: paintCalls(paragraph.items, placed, paragraph.metrics, seams).map(
         call => ({
           call,
-          owner: Txt.paintOwnerOf(paragraph, call.anchor.text, call.start),
+          owner: Txt.paintOwnerOf(
+            paragraph,
+            call.anchor.text,
+            call.start,
+            call.hyphen,
+          ),
           letterSpacing: `${call.anchor.metrics.letterSpacing}px`,
           unit: unitOf(call),
         }),
@@ -3333,24 +3349,35 @@ export class Txt extends Shape {
     };
 
     for (const line of placed.lines) {
+      const top = line.top;
+      const bottom = line.top + line.height;
       for (const piece of line.pieces) {
         if (piece.hanging) continue;
-        const box: [number, number, number, number] = [
-          piece.x,
-          piece.x + piece.advance,
-          line.top,
-          line.top + line.height,
-        ];
-        if (piece.hyphen > 0) {
-          box[0] = Math.min(box[0], piece.hyphenX);
-          box[1] = Math.max(box[1], piece.hyphenX + piece.hyphen);
-        }
+        const {sourceStart, sourceEnd} = piece;
         for (
-          let index = Txt.ownerIndexAt(spans, piece.sourceStart);
-          index < spans.length && spans[index].start < piece.sourceEnd;
+          let index = Txt.ownerIndexAt(spans, sourceStart);
+          index < spans.length && spans[index].start < sourceEnd;
           index++
         ) {
-          credit(spans[index].paint.node, box);
+          const span = spans[index];
+          const whole = span.start <= sourceStart && sourceEnd <= span.end;
+          const range = whole
+            ? {left: piece.x, right: piece.x + piece.advance}
+            : rangeExtentOf(
+                piece,
+                Math.max(span.start, sourceStart),
+                Math.min(span.end, sourceEnd),
+              );
+          credit(span.paint.node, [range.left, range.right, top, bottom]);
+        }
+        if (piece.hyphen > 0) {
+          const owner = spans[Txt.ownerIndexAt(spans, sourceEnd - 1)];
+          credit(owner.paint.node, [
+            piece.hyphenX,
+            piece.hyphenX + piece.hyphen,
+            top,
+            bottom,
+          ]);
         }
       }
     }

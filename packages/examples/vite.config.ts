@@ -17,6 +17,7 @@ export default defineConfig({
         './src/tweening-visualiser.ts',
         './src/node-signal.ts',
         './src/code.ts',
+        './src/code-unit-hooks.ts',
         './src/random.ts',
         './src/layout.ts',
         './src/layout-group.ts',

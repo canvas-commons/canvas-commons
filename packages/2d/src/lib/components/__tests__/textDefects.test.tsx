@@ -430,3 +430,27 @@ describe('Txt open defect and known limits', () => {
     ]);
   });
 });
+
+describe('Txt nested span transform', () => {
+  mockScene2D();
+  failOnSceneErrors();
+  fakeFont();
+
+  it('hits and bounds its glyphs where they are drawn', () => {
+    const span = new Txt({fill: 'red', text: 'box with five'});
+    const root = new Txt({
+      width: 120,
+      fontSize: 16,
+      lineHeight: 20,
+      children: ['pack my ', span, ' dozen liquor jugs'],
+    });
+    add(root);
+    const offset = new Vector2(0, -150);
+    const center = span.cacheBBox().center;
+    expect(root.cacheBBox().includes(center.add(offset))).toBe(false);
+    span.position(offset);
+    expect(root.cacheBBox().includes(center.add(offset))).toBe(true);
+    expect(root.hit(center.add(offset))).toBe(span);
+    expect(root.hit(center)).not.toBe(span);
+  });
+});

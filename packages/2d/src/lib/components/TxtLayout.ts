@@ -47,12 +47,24 @@ export interface TxtSnapshotPart {
   readonly text: string;
   readonly offset: Vector2;
   readonly run: TxtRunStyle;
+  /** The transform of the run's owner against the root when it was drawn. */
+  readonly matrix: DOMMatrix | null;
 }
 
 /** How text an edit removed was drawn. */
 export interface TxtSnapshot {
   readonly parts: readonly TxtSnapshotPart[];
 }
+
+/** The nested `Txt` nodes of a layout, which transform their text. */
+export interface TxtOwners {
+  /** Where each nested node turns, keyed for the motion, for a block at `origin`. */
+  pivots(origin: Vector2): ReadonlyMap<UnitKey, Vector2>;
+  /** The transform of `node` against the root, or `null` if it adds none. */
+  matrix(node: Txt): DOMMatrix | null;
+}
+
+const NoOwners: TxtOwners = {pivots: () => new Map(), matrix: () => null};
 
 interface LinePiece {
   readonly piece: PlacedPiece;
@@ -190,6 +202,7 @@ export class TxtLayout implements ContentLayout {
     private readonly placed: PlacedParagraph | null,
     public readonly origin: Vector2,
     public readonly size: Vector2,
+    private readonly owners: TxtOwners = NoOwners,
   ) {
     this.index = unitIndexOf(units);
   }
@@ -204,7 +217,12 @@ export class TxtLayout implements ContentLayout {
       this.placed,
       origin,
       this.size,
+      this.owners,
     );
+  }
+
+  public pivots(): ReadonlyMap<UnitKey, Vector2> {
+    return this.owners.pivots(this.origin);
   }
 
   public position(key: UnitKey): Vector2 | undefined {
@@ -265,6 +283,7 @@ export class TxtLayout implements ContentLayout {
           .add(new Vector2(anchor.penX, line.baseline))
           .sub(at),
         run: span.paint,
+        matrix: this.owners.matrix(span.paint.node),
       });
     }
     return {parts};

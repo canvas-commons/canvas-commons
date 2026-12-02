@@ -23,6 +23,7 @@ import {
   ContentUnit,
   UnitKey,
   UnitPose,
+  createUnitKey,
   restPose,
 } from '../content';
 import {
@@ -343,6 +344,8 @@ type RunPaint = {
   lineWidth: number;
   strokeFirst: boolean;
   opacity: number;
+  /** The owner's transform against the painting root, or `null` at rest. */
+  matrix: DOMMatrix | null;
 };
 
 /** A paragraph autoSize prepared, and the fits read from it, newest first. */
@@ -612,6 +615,10 @@ export class Txt extends Shape {
       placed,
       origin,
       natural ? new Vector2(natural.width, natural.height) : Vector2.zero,
+      {
+        pivots: at => this.pivotsOf(this.extentsOf(paragraph, placed, at)),
+        matrix: node => this.relativeMatrix(node),
+      },
     );
   }
 
@@ -744,7 +751,8 @@ export class Txt extends Shape {
    * arc. `textAlign` anchors it. Reverse the path to flip the text onto the
    * other side (the tangent reverses, so glyphs read upside down along it).
    * Per-glyph rendering drops cross-glyph shaping — set {@link pathSplit} to
-   * `word` for scripts that need it.
+   * `word` for scripts that need it. The transforms of nested `Txt` nodes are
+   * ignored.
    *
    * Prefer smooth curves. Like SVG `<textPath>`, a sharp corner crowds glyphs on
    * the inside of the turn — each glyph orients to the chord across its advance,
@@ -1347,6 +1355,19 @@ export class Txt extends Shape {
     return false;
   }
 
+  /** A nested Txt transforms about its laid-out box, at its `anchor`. */
+  @computed()
+  public override localToParent(): DOMMatrix {
+    const matrix = super.localToParent();
+    const pivot = this.parentTxt() && this.drawnPivot();
+    if (!pivot) return matrix;
+    const shift = this.size().mul(this.anchor()).scale(0.5).sub(pivot);
+    return new DOMMatrix()
+      .translateSelf(pivot.x, pivot.y)
+      .multiplySelf(matrix)
+      .translateSelf(shift.x, shift.y);
+  }
+
   private lastMeasureKey: unknown[] | null = null;
   /** The widths the latest yoga measurements returned, newest first, with the width each wrapped at. */
   private readonly measuredWidths: {width: number; maxWidth: number}[] = [];
@@ -1495,6 +1516,17 @@ export class Txt extends Shape {
       value *= node.opacity();
     }
     return value;
+  }
+
+  /** The transform of `owner` against this node, or `null` if it adds none. */
+  private relativeMatrix(owner: Txt): DOMMatrix | null {
+    let matrix = new DOMMatrix();
+    let node: Txt | null = owner;
+    while (node !== null && node !== this) {
+      matrix = node.localToParent().multiply(matrix);
+      node = node.parentTxt();
+    }
+    return node === null || matrix.isIdentity ? null : matrix;
   }
 
   /** The full style of a run: its typeface and its owner's paint. */
@@ -2497,6 +2529,9 @@ export class Txt extends Shape {
   /** Set in a stabilized tween so a materialized hyphen is not re-broken. */
   private readonly forcedBreaksOnly = createSignal(false);
 
+  /** The motion key of the point this node turns about inside its root. */
+  private readonly pivotKey = createUnitKey();
+
   /** The width the text wraps at, drawn in a layout transition. */
   @computed()
   protected effectiveMaxWidth(): number {
@@ -2717,6 +2752,7 @@ export class Txt extends Shape {
       lineWidth: node.lineWidth(),
       strokeFirst: node.strokeFirst(),
       opacity: this.relativeOpacity(node),
+      matrix: this.relativeMatrix(node),
     };
   }
 
@@ -2815,7 +2851,19 @@ export class Txt extends Shape {
         ? text.slice(0, Math.ceil(text.length * pose.reveal))
         : text;
       if (shownText.length === 0) return;
+      const {matrix} = style;
       let {x, y} = pen;
+      if (matrix) {
+        context.save();
+        context.transform(
+          matrix.a,
+          matrix.b,
+          matrix.c,
+          matrix.d,
+          matrix.e,
+          matrix.f,
+        );
+      }
       const scaled = pose !== null && pose.scale !== 1;
       if (scaled) {
         context.save();
@@ -2834,20 +2882,22 @@ export class Txt extends Shape {
         context.strokeText(shownText, x, y);
       }
       if (scaled) context.restore();
+      if (matrix) context.restore();
     };
 
     for (const {call, owner, letterSpacing, unit} of plan) {
-      let pen = origin.add(new Vector2(call.anchor.penX, call.line.baseline));
+      const rest = origin.add(
+        new Vector2(call.anchor.penX, call.line.baseline),
+      );
       const posed = unit === undefined ? undefined : poses?.[unit];
-      if (posed) {
-        if (posed.pose.opacity <= 0) continue;
-        pen = posed.pose.position.add(
-          pen.sub(posed.rest).scale(posed.pose.scale),
-        );
-      }
+      if (posed && posed.pose.opacity <= 0) continue;
       paint(
         call.anchor.text,
-        pen,
+        posed
+          ? posed.pose.position.add(
+              rest.sub(posed.rest).scale(posed.pose.scale),
+            )
+          : rest,
         call.anchor.metrics.font,
         letterSpacing,
         paints[owner],
@@ -2872,7 +2922,7 @@ export class Txt extends Shape {
             pose.position.add(part.offset.scale(pose.scale)),
             part.run.font,
             `${part.run.letterSpacing}px`,
-            this.runPaintOf(part.run.node),
+            {...this.runPaintOf(part.run.node), matrix: part.matrix},
             pose,
           );
         }
@@ -3169,7 +3219,7 @@ export class Txt extends Shape {
     }
 
     const box = this.parentTxt()
-      ? this.ownedTextBox()
+      ? (this.ownedExtent() ?? new BBox())
       : BBox.fromSizeCentered(this.computedSize());
     // Pad vertically for glyphs that overshoot the line box.
     return box.expand([0, this.fontSize() * 0.5]).expand(stroke);
@@ -3183,43 +3233,7 @@ export class Txt extends Shape {
   protected override computedSize(): Vector2 {
     if (!this.parentTxt()) return super.computedSize();
     this.warnIgnoredSizing();
-    const extent = this.ownedExtent();
-    if (!extent) return Vector2.zero;
-    // Translation does not change a size, and the anchor's depends on it.
-    const linear = new DOMMatrix()
-      .rotateSelf(0, 0, this.rotation())
-      .scaleSelf(this.scale.x(), this.scale.y())
-      .skewXSelf(this.skew.x())
-      .skewYSelf(this.skew.y());
-    return this.inOwnSpace(extent, linear).size;
-  }
-
-  /** {@link ownedExtent} in this node's space. */
-  @computed()
-  private ownedTextBox(): BBox {
-    const extent = this.ownedExtent();
-    return extent ? this.inOwnSpace(extent, this.localToParent()) : new BBox();
-  }
-
-  /** A box in the root's space, in this node's space when `own` places it. */
-  private inOwnSpace(box: BBox, own: DOMMatrix): BBox {
-    const toRoot = this.toRoot(own);
-    if (toRoot.isIdentity) return box;
-    return BBox.fromPoints(...box.transformCorners(toRoot.inverse()));
-  }
-
-  /** The matrix to the root's space, with `own` as this node's part. */
-  private toRoot(own: DOMMatrix): DOMMatrix {
-    const root = this.rootTxt();
-    let matrix = own;
-    for (
-      let node = this.parentTxt();
-      node && node !== root;
-      node = node.parentTxt()
-    ) {
-      matrix = node.localToParent().multiply(matrix);
-    }
-    return matrix;
+    return this.ownedExtent()?.size ?? Vector2.zero;
   }
 
   /** Warn once when a sizing prop is set on this nested node. */
@@ -3269,18 +3283,6 @@ export class Txt extends Shape {
     );
   }
 
-  /** Where this nested node's origin sits in its root's space. */
-  private offsetInRoot(): Vector2 {
-    const {a, b, c, d, e, f} = this.toRoot(this.localToParent());
-    if (a !== 1 || b !== 0 || c !== 0 || d !== 1) {
-      throw new Error(
-        `A text query of ${this.key} cannot map the root's layout into it: ` +
-          'it is rotated, scaled or skewed against its root Txt.',
-      );
-    }
-    return new Vector2(e, f);
-  }
-
   /** This nested node's owned lines, from its {@link ownedExtent}. */
   private ownedLayout(): TextLayoutResult {
     const root = this.rootTxt();
@@ -3307,7 +3309,6 @@ export class Txt extends Shape {
   private unitsRoot(): Txt {
     const root = this.rootTxt();
     root.assertExclusionsIndependent();
-    if (root !== this) this.offsetInRoot();
     return root;
   }
 
@@ -3323,9 +3324,20 @@ export class Txt extends Shape {
   /** {@link ownedExtent} of every nested node, from one pass on the root. */
   @computed()
   private ownedExtents(): Map<Txt, BBox> {
+    return this.extentsOf(
+      this.paragraph(),
+      this.placement(),
+      this.size().scale(-0.5),
+    );
+  }
+
+  /** The box of each nested node in `placed`, for a block whose top left is `origin`. */
+  private extentsOf(
+    paragraph: OwnedParagraph | null,
+    placed: PlacedParagraph | null,
+    origin: Vector2,
+  ): Map<Txt, BBox> {
     const extents = new Map<Txt, BBox>();
-    const paragraph = this.paragraph();
-    const placed = this.placement();
     if (!paragraph || !placed) return extents;
     const spans = paragraph.content.ownerSpans;
 
@@ -3382,19 +3394,38 @@ export class Txt extends Shape {
       }
     }
 
-    const size = this.size();
     for (const [node, [left, right, top, bottom]] of edges) {
       extents.set(
         node,
-        new BBox(
-          left - size.x / 2,
-          top - size.y / 2,
-          right - left,
-          bottom - top,
-        ),
+        new BBox(left + origin.x, top + origin.y, right - left, bottom - top),
       );
     }
     return extents;
+  }
+
+  private pivotsOf(extents: ReadonlyMap<Txt, BBox>): Map<UnitKey, Vector2> {
+    const pivots = new Map<UnitKey, Vector2>();
+    for (const [node, box] of extents) {
+      pivots.set(node.pivotKey, node.pivotOf(box));
+    }
+    return pivots;
+  }
+
+  /** The point of `box` at this node's `anchor`, which it turns about. */
+  private pivotOf(box: BBox): Vector2 {
+    return box.center.add(box.size.mul(this.anchor()).scale(0.5));
+  }
+
+  /** {@link pivotOf} the owned box, where the root's edits draw it. */
+  private drawnPivot(): Vector2 | null {
+    const box = this.ownedExtent();
+    if (!box) return null;
+    const root = this.rootTxt();
+    return root.text.context.motion.pose(
+      this.pivotKey,
+      restPose(this.pivotOf(box)),
+      root.resolvedTransitions(),
+    ).position;
   }
 
   /**
@@ -3426,11 +3457,7 @@ export class Txt extends Shape {
     if (!paragraph) return [];
 
     const {text, ownerSpans} = paragraph.content;
-    // Where the root's placement puts this node's origin.
-    const origin = root
-      .size()
-      .scale(0.5)
-      .add(root === this ? Vector2.zero : this.offsetInRoot());
+    const origin = root.size().scale(0.5);
     const result: PlacedUnit[] = [];
 
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -3661,7 +3688,7 @@ export class Txt extends Shape {
    * Returns an empty array in headless environments without a 2D canvas (e.g.
    * jsdom). Caveats: grapheme splitting breaks ligature shaping; `'sentence'`
    * on justified lines is sub-pixel-approximate; per-node `filters`, `shadow*`,
-   * and `cache` on the source are not transferred.
+   * `cache`, and the transforms of nested `Txt` nodes are not transferred.
    *
    * @param granularity - `'grapheme'` (default), `'word'`, or `'sentence'`.
    */

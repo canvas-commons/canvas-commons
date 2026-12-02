@@ -20,7 +20,7 @@ import {
   paintPlanOf,
 } from './txtInternals';
 
-/** Every text call a node paints, in draw order, in the node's own space. */
+/** Every text call a node paints, in draw order, in its parent's space. */
 function painted(node: Node): PaintCall[] {
   const {calls, context} = recordingTextContext();
   node.render(context);
@@ -29,8 +29,7 @@ function painted(node: Node): PaintCall[] {
 
 /** Baseline of every call a node paints, in the space the node sits in. */
 function baselinesOf(node: Node): Map<string, number> {
-  const at = node.position().y;
-  return new Map(painted(node).map(call => [call.text, at + call.penY]));
+  return new Map(painted(node).map(call => [call.text, call.penY]));
 }
 
 describe('Txt layout cache keys', () => {
@@ -316,8 +315,8 @@ describe('Txt nested span box', () => {
     const {span} = build();
     const size = span.size();
     const padding = span.cacheBBox().size.sub(size);
-    span.scale(2);
-    expect(span.size()).toEqual(size.scale(0.5));
+    span.scale(2).rotation(30);
+    expect(span.size()).toEqual(size);
     expect(span.cacheBBox().size.sub(span.size())).toEqual(padding);
   });
 
@@ -410,16 +409,16 @@ describe('Txt nested span queries', () => {
     expect(span.lineCount()).toBe(owned.length);
   });
 
-  it('reports its units where the root paints them', () => {
-    const {root, span} = build({x: 30, y: -10});
+  it('reports its units in the space it shares with the root at rest', () => {
+    const {root, span} = build({x: 30, y: -10, rotation: 20, scale: 2});
     const whole = root
       .textWords()
       .filter(unit => spanWords.includes(unit.text));
     const own = span.textWords();
     expect(own.map(unit => unit.text)).toEqual(spanWords);
     own.forEach((unit, index) => {
-      expect(unit.x + span.x()).toBeCloseTo(whole[index].x, 6);
-      expect(unit.y + span.y()).toBeCloseTo(whole[index].y, 6);
+      expect(unit.x).toBeCloseTo(whole[index].x, 6);
+      expect(unit.y).toBeCloseTo(whole[index].y, 6);
       expect(unit.width).toBeCloseTo(whole[index].width, 6);
     });
     expect(own[0].lineIndex).toBe(0);
@@ -427,7 +426,7 @@ describe('Txt nested span queries', () => {
   });
 
   it('splits into pieces that paint where the root painted', () => {
-    const {root, span} = build({x: 30});
+    const {root, span} = build();
     const whole = new Map(
       root.split('word').map(piece => [piece.text(), piece.position()]),
     );
@@ -438,14 +437,8 @@ describe('Txt nested span queries', () => {
     for (const piece of pieces) {
       const at = whole.get(piece.text());
       expect(at).toBeDefined();
-      expect(piece.position().add(span.position()).x).toBeCloseTo(
-        at?.x ?? NaN,
-        6,
-      );
-      expect(piece.position().add(span.position()).y).toBeCloseTo(
-        at?.y ?? NaN,
-        6,
-      );
+      expect(piece.position().x).toBeCloseTo(at?.x ?? NaN, 6);
+      expect(piece.position().y).toBeCloseTo(at?.y ?? NaN, 6);
     }
   });
 
@@ -454,11 +447,6 @@ describe('Txt nested span queries', () => {
     expect(() => span.shrinkWrapWidth()).toThrow(/nested Txt/);
     expect(() => span.balancedWidth(2)).toThrow(/nested Txt/);
     expect(() => span.fitFontSize(100, 100)).toThrow(/nested Txt/);
-  });
-
-  it('refuses units it cannot map into its own space', () => {
-    const {span} = build({scale: 2});
-    expect(() => span.textWords()).toThrow(/scaled/);
   });
 });
 

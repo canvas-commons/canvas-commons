@@ -116,7 +116,18 @@ export function recordingTextContext(): {
     scale(x: number) {
       transform = {...transform, scale: transform.scale * x};
     },
-    transform() {},
+    transform(
+      a: number,
+      b: number,
+      _c: number,
+      _d: number,
+      e: number,
+      f: number,
+    ) {
+      fixture.translate?.(e, f);
+      fixture.rotate?.(Math.atan2(b, a));
+      fixture.scale?.(Math.hypot(a, b), Math.hypot(a, b));
+    },
     drawImage() {},
     fillText(text: string, x: number, y: number) {
       record('fill', text, x, y);

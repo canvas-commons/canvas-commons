@@ -81,6 +81,8 @@ export interface ContentLayout {
   position(key: UnitKey): Vector2 | undefined;
   caret(offset: number): Vector2;
   readonly size: Vector2;
+  /** Keyed points that are not units and glide with an edit. */
+  pivots?(): ReadonlyMap<UnitKey, Vector2>;
 }
 
 /** A unit whose text an edit kept, with its offsets before and after. */
@@ -301,6 +303,10 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     if (!motion) {
       return rekeyed.units;
     }
+    const pivotsBefore = new Map<UnitKey, Vector2>();
+    for (const [key, rest] of oldLayout.pivots?.() ?? []) {
+      pivotsBefore.set(key, drawn(key, rest));
+    }
 
     const newText = joinText(adapter, rekeyed.units);
     const changes = replacements.map(({from, to, length}, i) =>
@@ -362,6 +368,10 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       }
     }
     move(ContentBoxKey, boxBefore, layout.size);
+    for (const [key, rest] of layout.pivots?.() ?? []) {
+      const before = pivotsBefore.get(key);
+      if (before) move(key, before, rest);
+    }
     for (const [key, from] of adapter.morphs(oldText, newText, survivors)) {
       entries.push(key, {...motion, kind: 'morph', from});
     }

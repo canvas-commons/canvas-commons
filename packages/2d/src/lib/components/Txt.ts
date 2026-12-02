@@ -1,24 +1,12 @@
 import {
   BBox,
-  DEFAULT,
-  InterpolationFunction,
-  SerializedVector2,
   SignalValue,
   SimpleSignal,
-  ThreadGenerator,
-  TimingFunction,
   Vector2,
-  all,
   clamp,
-  createSignal,
-  findThread,
   isReactive,
-  join,
-  threadable,
-  tween,
   unwrap,
   useLogger,
-  waitFor,
 } from '@canvas-commons/core';
 import {
   ContentBoxKey,
@@ -37,8 +25,8 @@ import {
 } from '../curves/CurveProfile';
 import {getPathProfile} from '../curves/getPathProfile';
 import {Segment} from '../curves/Segment';
-import {cloneable, computed, initial, nodeName, signal} from '../decorators';
-import {CanvasStyle, DesiredLength, Gradient, Pattern} from '../partials';
+import {computed, initial, nodeName, signal} from '../decorators';
+import {CanvasStyle, Gradient, Pattern} from '../partials';
 import type {TextExclusion, TextShapeExclusion} from '../partials/types';
 import {useScene2D} from '../scenes/useScene2D';
 import {
@@ -52,7 +40,6 @@ import {
   OwnerSpan,
   PaintCall,
   ParagraphContent,
-  ParagraphCursor,
   ParagraphItems,
   ParagraphMetrics,
   ParagraphVerticalMetrics,
@@ -272,14 +259,6 @@ export type TextUnit = {
   indexInLine: number;
 };
 
-/** The endpoint layouts a stabilized text tween reads every frame. */
-type TextTweenPlan = {
-  from: LineBreakOffset[] | null;
-  to: LineBreakOffset[] | null;
-  fits: (line: string) => boolean;
-  sizes: [Vector2, Vector2];
-};
-
 /** One paint of a unit: a range of one piece, under one owner. */
 type UnitPart = {
   text: string;
@@ -369,16 +348,6 @@ type PlaceRequest = {
   textAlign: CanvasTextAlign | 'justify';
   direction: TextDirection;
   verticalAlign: 'top' | 'middle' | 'bottom';
-};
-
-type LineBreakOffset = {
-  /**
-   * Cut position in the text; content before it (including a terminating
-   * hard break) belongs to the line the cut ends.
-   */
-  offset: number;
-  /** True when the cut breaks a word at a soft hyphen and needs a visible '-'. */
-  hyphen: boolean;
 };
 
 const LAYOUT_CACHE_SIZE = 6;
@@ -886,455 +855,8 @@ export class Txt extends Shape {
     }
   }
 
-  @threadable()
-  protected *tweenText(
-    value: SignalValue<string>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<string>,
-  ): ThreadGenerator {
-    this.text.context.settleEdits();
-    if (value === this.text()) {
-      yield* waitFor(time);
-      return;
-    }
-    const children = this.children();
-    if (children.length !== 1 || !(children[0] instanceof TxtLeaf)) {
-      this.text.save();
-    }
-
-    const leaf = this.childAs<TxtLeaf>(0);
-    if (!leaf) return;
-
-    const oldWrap = this.textWrap.context.raw();
-    const desiredWidth = this.width.context.getter();
-    const desiredMaxWidth = this.maxWidth.context.getter();
-    const containerWidth =
-      desiredWidth !== null && typeof desiredWidth !== 'number';
-    let wrapWidth: number | null =
-      typeof desiredWidth === 'number'
-        ? desiredWidth
-        : desiredWidth === null && typeof desiredMaxWidth === 'number'
-          ? desiredMaxWidth
-          : null;
-    if (wrapWidth === null && containerWidth && this.textWrap() !== false) {
-      const computedWidth = this.layoutSize().x;
-      if (Number.isFinite(computedWidth)) {
-        wrapWidth = computedWidth;
-      }
-    }
-    const keepWrap = this.textWrap() !== false && wrapWidth !== null;
-    if (!keepWrap) {
-      this.textWrap(false);
-    }
-
-    const oldText = leaf.text.context.raw();
-    const fromText = leaf.text();
-
-    leaf.text(value);
-    const toText = leaf.text();
-    leaf.text(oldText ?? DEFAULT);
-
-    // Both endpoint layouts are measured ahead, so the in-flight string can
-    // reuse their line breaks instead of re-wrapping every frame. A path
-    // never wraps, surrogate pairs would desync the code-unit offsets from
-    // textLerp's code-point composition, and lineBreakOffsets bails on
-    // layouts whose offsets cannot be mapped back to the raw text.
-    const surrogates = /[\uD800-\uDFFF]/;
-    const stable =
-      keepWrap &&
-      wrapWidth !== null &&
-      !this.textPath() &&
-      !surrogates.test(fromText) &&
-      !surrogates.test(toText);
-
-    /** Both endpoints, read at the metrics, box and fonts of right now. */
-    const measurePlan = (): TextTweenPlan => {
-      const saved = leaf.text.context.raw();
-      const forced = this.forcedBreaksOnly();
-      this.forcedBreaksOnly(false);
-      const padding = this.padding();
-      const paddingSize = new Vector2(
-        padding.left + padding.right,
-        padding.top + padding.bottom,
-      );
-
-      const measure = (text: string) => {
-        leaf.text(text);
-        return {
-          breaks:
-            stable && wrapWidth !== null
-              ? this.lineBreakOffsets(text, wrapWidth)
-              : null,
-          size: this.naturalBox(
-            keepWrap && wrapWidth !== null ? wrapWidth : Infinity,
-          ).add(paddingSize),
-        };
-      };
-      const from = measure(fromText);
-      const to = measure(toText);
-      const fits =
-        from.breaks !== null && to.breaks !== null && wrapWidth !== null
-          ? this.lineFitsSegment(wrapWidth)
-          : () => true;
-
-      leaf.text(saved ?? DEFAULT);
-      this.forcedBreaksOnly(forced);
-      // An endpoint with no text of its own keeps the box of the other one.
-      if (from.size.y === 0) {
-        from.size.y = to.size.y;
-      } else if (to.size.y === 0) {
-        to.size.y = from.size.y;
-      }
-      return {
-        from: from.breaks,
-        to: to.breaks,
-        fits,
-        sizes: [from.size, to.size],
-      };
-    };
-
-    const planKey = () => [
-      fontsVersion(),
-      textLocaleVersion(),
-      wrapWidth,
-      this.canvasFont(),
-      this.letterSpacing(),
-      this.lineHeight(),
-    ];
-    let key = planKey();
-    let plan = measurePlan();
-    const stabilized = plan.from !== null && plan.to !== null;
-
-    /** The plan of the current state, measured again when that state moves. */
-    const currentPlan = (): TextTweenPlan => {
-      const next = planKey();
-      if (!sameKey(key, next)) {
-        key = next;
-        plan = measurePlan();
-      }
-      return plan;
-    };
-
-    let planDropped = false;
-    /** Give up the measured breaks and the endpoint sizes. */
-    const dropPlan = () => {
-      if (planDropped) return;
-      planDropped = true;
-      this.forcedBreaksOnly(false);
-      this.tweenedTextBox(null);
-    };
-
-    let interpolate: InterpolationFunction<string> = interpolationFunction;
-    let lastRaw: string | null = null;
-    if (stabilized) {
-      interpolate = (from, to, t) => {
-        const raw = interpolationFunction(from, to, t);
-        lastRaw = raw;
-        // A reactive tween target is re-resolved every frame; the measurements
-        // above only describe the original endpoints, and the plan cannot be
-        // picked back up once a change has dropped it.
-        if (planDropped || from !== fromText || to !== toText) {
-          dropPlan();
-          return raw;
-        }
-        const live = currentPlan();
-        if (live.from === null || live.to === null) return raw;
-        return Txt.stabilizeBreaks(
-          raw,
-          from,
-          to,
-          live.from,
-          live.to,
-          live.fits,
-        );
-      };
-    }
-
-    this.lockLayout();
-    if (stabilized) {
-      this.forcedBreaksOnly(true);
-    }
-
-    const restore = () => {
-      dropPlan();
-      this.releaseLayout();
-      this.textWrap(oldWrap ?? DEFAULT);
-    };
-    const running: ThreadGenerator = yield all(
-      tween(time, t => {
-        if (planDropped) return;
-        const progress = timingFunction(t);
-        const [from, to] = currentPlan().sizes;
-        this.tweenedTextBox(Vector2.lerp(from, to, progress));
-      }),
-      leaf.text(value, time, timingFunction, interpolate),
-    );
-    const leave = this.text.context.registerTween(() => {
-      findThread(running)?.cancel();
-      this.text.context.set(value);
-      restore();
-    });
-
-    let completed = false;
-    try {
-      yield* join(running);
-      if (leave()) {
-        completed = true;
-        this.children.context.setter(value);
-      }
-    } finally {
-      if (completed) {
-        restore();
-      } else if (leave()) {
-        if (lastRaw !== null) {
-          leaf.text(lastRaw);
-        }
-        restore();
-      }
-    }
-  }
-
   protected getLayout(): boolean {
     return true;
-  }
-
-  /** Offset in the normalized paragraph text a break cursor points at. */
-  private static cursorOffset(
-    items: ParagraphItems,
-    text: string,
-    cursor: ParagraphCursor,
-  ): number {
-    if (cursor.segmentIndex >= items.kinds.length) return text.length;
-    const start = items.sourceStarts[cursor.segmentIndex];
-    if (cursor.graphemeIndex <= 0) return start;
-    const inside = text.slice(start, items.sourceEnds[cursor.segmentIndex]);
-    const boundaries = segment(inside, 'grapheme');
-    return cursor.graphemeIndex >= boundaries.length
-      ? items.sourceEnds[cursor.segmentIndex]
-      : start + boundaries[cursor.graphemeIndex].index;
-  }
-
-  private lineBreakOffsets(
-    source: string,
-    maxWidth: number,
-  ): LineBreakOffset[] | null {
-    const paragraph = this.paragraph();
-    if (!paragraph || paragraph.content.ownerSpans.length !== 1) return null;
-    if (paragraph.content.objects.length > 0) return null;
-    const text = paragraph.content.text;
-
-    const hyphenated = this.hyphenate() !== null;
-    if (hyphenated) {
-      if (text.replaceAll(SOFT_HYPHEN, '') !== source) return null;
-    } else if (text !== source) {
-      return null;
-    }
-
-    const placed = this.naturalPlacement(maxWidth);
-    if (!placed) return null;
-    const breaks: LineBreakOffset[] = [];
-    for (let i = 0; i < placed.lines.length - 1; i++) {
-      const cursor = placed.lines[i].end;
-      let offset = Txt.cursorOffset(paragraph.items, text, cursor);
-      const hyphen =
-        cursor.graphemeIndex === 0 &&
-        cursor.segmentIndex > 0 &&
-        paragraph.items.kinds[cursor.segmentIndex - 1] === 'soft-hyphen';
-      if (hyphenated) {
-        let shyCount = 0;
-        for (let j = 0; j < offset; j++) {
-          if (text[j] === SOFT_HYPHEN) shyCount++;
-        }
-        offset -= shyCount;
-      }
-      breaks.push({offset, hyphen});
-    }
-    return breaks;
-  }
-
-  /** Whether a placed line still fits the layout's free segment. */
-  private lineFitsSegment(wrapWidth: number): (line: string) => boolean {
-    const paragraph = this.paragraph();
-    const metrics = paragraph?.metrics[0];
-    if (!paragraph || !metrics) return () => true;
-
-    const placed = this.naturalPlacement(wrapWidth);
-    let available = wrapWidth;
-    for (const line of placed?.lines ?? []) {
-      const {left, right} = line.segment;
-      if (Number.isFinite(right)) available = Math.min(available, right - left);
-    }
-
-    const run = Txt.ownerSpanAt(paragraph.content.ownerSpans, 0).paint;
-    const measured = new Map<string, number>();
-    return line => {
-      const text = line.trimEnd();
-      let width = measured.get(text);
-      if (width === undefined) {
-        width = this.paintedExtentOf(text, run, metrics);
-        measured.set(text, width);
-      }
-      return width <= available + FIT_TOLERANCE;
-    };
-  }
-
-  /** Right edge the paint calls of one unwrapped line reach. */
-  private paintedExtentOf(
-    text: string,
-    run: TxtRunStyle,
-    metrics: ParagraphMetrics,
-  ): number {
-    const content = buildParagraphContent(
-      [{kind: 'text', owner: null, paint: run, metrics, text}],
-      'pre-wrap',
-    );
-    const mixed = prepareMixedParagraph(
-      content,
-      {whiteSpace: 'pre-wrap', wordBreak: this.wordBreak(), metrics},
-      canvasParagraphMeasurer,
-    );
-    const owned = mixed.preparations.map(one => one.metrics);
-    const vertical = readVerticalMetrics(
-      mixed.items,
-      owned,
-      this.lineHeight(),
-      canvasParagraphMeasurer,
-    );
-    const placed = placeParagraph(
-      mixed.items,
-      breakParagraph(mixed.items, {
-        maxWidth: Number.POSITIVE_INFINITY,
-        textWrap: false,
-        overflowWrap: this.overflowWrap(),
-        exclusions: [],
-        vertical,
-        inkFit: true,
-      }),
-      {
-        text: content.text,
-        metrics: owned,
-        vertical,
-        textAlign: 'left',
-        direction: 'ltr',
-        verticalAlign: 'top',
-        blockWidth: Number.POSITIVE_INFINITY,
-        blockHeight: 0,
-        measurer: canvasParagraphMeasurer,
-      },
-    );
-    let right = 0;
-    for (const call of paintCalls(mixed.items, placed, owned, [])) {
-      right = Math.max(right, call.anchor.penX + call.anchor.advance);
-    }
-    return right;
-  }
-
-  private static commonPrefixLength(a: string, b: string): number {
-    let length = 0;
-    const max = Math.min(a.length, b.length);
-    while (length < max && a[length] === b[length]) {
-      length++;
-    }
-    return length;
-  }
-
-  /** The owner's last break at or before `offset`, or 0 when it has none. */
-  private static lastBreakBefore(
-    breaks: readonly LineBreakOffset[],
-    offset: number,
-  ): number {
-    let last = 0;
-    for (const brk of breaks) {
-      if (brk.offset > offset) break;
-      last = brk.offset;
-    }
-    return last;
-  }
-
-  /** The owner's first break after `start` and at or before `end`, if any. */
-  private static firstBreakWithin(
-    breaks: readonly LineBreakOffset[],
-    start: number,
-    end: number,
-  ): LineBreakOffset | null {
-    for (const brk of breaks) {
-      if (brk.offset > start) {
-        return brk.offset <= end ? brk : null;
-      }
-    }
-    return null;
-  }
-
-  private static stabilizeBreaks(
-    text: string,
-    source: string,
-    target: string,
-    fromBreaks: LineBreakOffset[],
-    toBreaks: LineBreakOffset[],
-    fits: (line: string) => boolean,
-  ): string {
-    const length = text.length;
-    const typedTo = Txt.commonPrefixLength(text, target);
-    const typedFrom = Txt.commonPrefixLength(text, source);
-    const headIsTarget = typedTo >= typedFrom;
-    const headEnd = Math.min(headIsTarget ? typedTo : typedFrom, length);
-    const headBreaks = headIsTarget ? toBreaks : fromBreaks;
-    const tailBreaks = headIsTarget ? fromBreaks : toBreaks;
-    const tailEnd = Math.min(
-      Math.max(headEnd, headIsTarget ? source.length : target.length),
-      length,
-    );
-
-    const pieces = [
-      {breaks: headBreaks, start: 0, end: headEnd},
-      {breaks: tailBreaks, start: headEnd, end: tailEnd},
-      {breaks: headBreaks, start: tailEnd, end: length},
-    ].filter(piece => piece.end > piece.start);
-
-    const merged: LineBreakOffset[] = [];
-    let lineStart = 0;
-    pieces.forEach((piece, index) => {
-      if (
-        index > 0 &&
-        Txt.lastBreakBefore(piece.breaks, piece.start) > lineStart
-      ) {
-        const lineBreak = Txt.firstBreakWithin(
-          piece.breaks,
-          piece.start,
-          piece.end,
-        );
-        const joined =
-          text.slice(lineStart, lineBreak?.offset ?? piece.end) +
-          (lineBreak?.hyphen ? '-' : '');
-        if (!fits(joined)) {
-          merged.push({offset: piece.start, hyphen: false});
-          lineStart = piece.start;
-        }
-      }
-      for (const brk of piece.breaks) {
-        if (brk.offset > piece.start && brk.offset <= piece.end) {
-          merged.push(brk);
-          lineStart = brk.offset;
-        }
-      }
-    });
-
-    let result = '';
-    let prev = 0;
-    for (const brk of merged) {
-      if (brk.offset <= prev || brk.offset >= text.length) {
-        continue;
-      }
-      const slice = text.slice(prev, brk.offset);
-      result += brk.hyphen
-        ? slice + '-\n'
-        : slice.endsWith('\n')
-          ? slice
-          : slice + '\n';
-      prev = brk.offset;
-    }
-    return result + text.slice(prev);
   }
 
   public constructor({children, text, ...props}: TxtProps) {
@@ -1415,13 +937,13 @@ export class Txt extends Shape {
 
   @computed()
   protected innerText(): string {
-    const children = this.childrenAs<Txt | TxtLeaf>();
-    let text = '';
-    for (const child of children) {
-      text += textOf(child.text());
-    }
-
-    return text;
+    return this.children()
+      .map(child =>
+        child instanceof Txt || child instanceof TxtLeaf
+          ? textOf(child.text())
+          : '',
+      )
+      .join('');
   }
 
   @computed()
@@ -2541,23 +2063,8 @@ export class Txt extends Shape {
     return new BBox(minX, minY, maxX - minX, maxY - minY);
   }
 
-  /** Set in a stabilized tween so a materialized hyphen is not re-broken. */
-  private readonly forcedBreaksOnly = createSignal(false);
-
   /** The motion key of the point this node turns about inside its root. */
   private readonly pivotKey = createUnitKey();
-
-  /** The box a whole-text tween draws, for each automatic axis. */
-  @initial(null)
-  @cloneable(false)
-  @signal()
-  declare private readonly tweenedTextBox: SimpleSignal<Vector2 | null, this>;
-
-  protected override desiredSize(): SerializedVector2<DesiredLength> {
-    const desired = super.desiredSize();
-    const box = this.tweenedTextBox();
-    return box ? {x: desired.x ?? box.x, y: desired.y ?? box.y} : desired;
-  }
 
   /** The width the text wraps at in the box drawn now, a layout transition included. */
   @computed()
@@ -2573,11 +2080,6 @@ export class Txt extends Shape {
   /** The width the text wraps at in a box `boxWidth` wide. */
   private wrapWidthOf(boxWidth: number): number {
     if (this.pathProfile() || this.textWrap() === false) {
-      return Number.POSITIVE_INFINITY;
-    }
-    // Exclusions still need the finite width: their per-band x offsets are
-    // carved from it, so forced-break layouts keep flowing around them.
-    if (this.forcedBreaksOnly() && this.exclusions().length === 0) {
       return Number.POSITIVE_INFINITY;
     }
     const width = boxWidth - this.paddingTotal().x;
@@ -2638,15 +2140,6 @@ export class Txt extends Shape {
     this.measuredWidths.unshift({width: measured, maxWidth: effectiveMax});
     this.measuredWidths.length = Math.min(this.measuredWidths.length, 4);
     return {width: measured, height: box.y};
-  }
-
-  /** The size of the text, wrapped at `maxWidth`, outside the layout pass. */
-  private naturalBox(maxWidth: number): Vector2 {
-    const pathBBox = this.pathBBox();
-    if (pathBBox) return pathBBox.size;
-    const wrap = this.textWrap() !== false;
-    const placed = this.naturalPlacement(wrap ? maxWidth : Infinity, wrap);
-    return placed ? new Vector2(placed.width, placed.height) : Vector2.zero;
   }
 
   /** The box the text edits in flight draw, from the box it measures. */

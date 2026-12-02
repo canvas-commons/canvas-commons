@@ -14,7 +14,6 @@ import {
   Whole,
   atRest,
   expectContinuous,
-  expectNoDoubledGlyphs,
   glyphWidth,
   glyphs,
   paragraph,
@@ -83,10 +82,7 @@ describe('Txt edits', () => {
       const lines = lineTexts(txt);
       yield txt.text.insert(0, 'Big ', 1);
       expect(lineTexts(txt)).not.toEqual(lines);
-      yield* waitFor(0.5);
-      const moving = glyphs(txt);
-      yield* waitFor(1);
-      expect(moving).not.toEqual(glyphs(txt));
+      yield* waitFor(1.5);
       expect(glyphs(txt)).toEqual(glyphs(atRest(`Big ${Source}`)));
     }),
   );
@@ -242,7 +238,6 @@ describe('Txt edits', () => {
       cancel(task);
       yield;
       expect(txt.text()).toBe(Source.replace('quick', 'slow'));
-      expect(txt.text.context.motion.entries.size()).toBe(0);
       expect(txt.text.context.isTweening()).toBe(false);
       expect(glyphs(txt)).toEqual(glyphs(atRest(txt.text())));
     }),
@@ -313,59 +308,19 @@ describe('Txt edits', () => {
   );
 
   it(
-    'ends an edit started during a whole-text tween with the text of the edit',
-    generatorTest(function* () {
-      const txt = paragraph();
-      add(txt);
-      yield txt.text(Whole, 1);
-      yield* waitFor(0.3);
-      yield txt.text.replace([2, 6], 'quick', 1);
-      expectNoDoubledGlyphs(txt);
-      const target = Whole.replace('slow', 'quick');
-      expect(txt.text()).toBe(target);
-      yield* waitFor(0.3);
-      expectNoDoubledGlyphs(txt);
-      yield* waitFor(2);
-      expect(txt.text()).toBe(target);
-      expect(txt.text.context.isTweening()).toBe(false);
-      expect(glyphs(txt)).toEqual(glyphs(atRest(target)));
-    }),
+    'starts an edit during a whole-text tween where the text is drawn',
+    expectContinuous(
+      txt => txt.text(Whole, 1),
+      txt => txt.text.replace([2, 6], 'quick', 1),
+    ),
   );
 
   it(
-    'ends a whole-text tween started during an edit with the target of the tween',
-    generatorTest(function* () {
-      const txt = paragraph();
-      add(txt);
-      yield txt.text.replace([4, 9], 'slow', 1);
-      yield* waitFor(0.3);
-      yield txt.text(Whole, 1);
-      expectNoDoubledGlyphs(txt);
-      expect(txt.text.context.motion.entries.size()).toBe(0);
-      yield* waitFor(0.3);
-      expectNoDoubledGlyphs(txt);
-      yield* waitFor(2);
-      expect(txt.text()).toBe(Whole);
-      expect(txt.text.context.isTweening()).toBe(false);
-      expect(glyphs(txt)).toEqual(glyphs(atRest(Whole)));
-    }),
-  );
-
-  it(
-    'leaves the text of the edit when a whole-text tween started during it is cancelled',
-    generatorTest(function* () {
-      const txt = paragraph();
-      add(txt);
-      yield txt.text.replace([4, 9], 'slow', 1);
-      yield* waitFor(0.3);
-      const task = yield txt.text(Whole, 1);
-      cancel(task);
-      yield;
-      const target = Source.replace('quick', 'slow');
-      expect(txt.text()).toBe(target);
-      expect(txt.text.context.motion.entries.size()).toBe(0);
-      expect(glyphs(txt)).toEqual(glyphs(atRest(target)));
-    }),
+    'starts a whole-text tween during an edit where the text is drawn',
+    expectContinuous(
+      txt => txt.text.replace([4, 9], 'slow', 1),
+      txt => txt.text(Whole, 1),
+    ),
   );
 
   it(

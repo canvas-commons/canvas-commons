@@ -5,7 +5,6 @@ import {
   linear,
   startPlayback,
   startScene,
-  waitFor,
 } from '@canvas-commons/core';
 import {describe, expect, it, vi} from 'vitest';
 import {useScene2D} from '../scenes/useScene2D';
@@ -116,14 +115,13 @@ describe('Txt', () => {
         </Txt>
       ) as Txt;
 
-      yield node.text('Simple', 2, linear);
-      yield* waitFor(1);
+      yield* node.text('Simple', 2, linear);
 
       const leaf = leafAt(node, 0);
 
       expect(node.children().length).toBe(1);
-      expect(node.text()).toBe('Apple Ban');
-      expect(leaf.text()).toBe('Apple Ban');
+      expect(node.text()).toBe('Simple');
+      expect(leaf.text()).toBe('Simple');
     }),
   );
 });

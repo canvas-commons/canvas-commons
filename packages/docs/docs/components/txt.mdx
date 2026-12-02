@@ -10,7 +10,7 @@ Besides the usual signal methods, it has helpers that edit the text and animate
 the change. An edit changes the text at once and animates each word from where
 it is drawn. An edit that starts during another one starts where the words are
 drawn. On a `textPath`, an edit changes the text at once and does not animate;
-`text(value, duration)` tweens text on a path.
+`text(value, duration)` types text on a path.
 
 ## Editing text
 
@@ -30,6 +30,32 @@ export default makeScene2D(function* (view) {
   yield* txt().text.edit(
     1,
   )`Hello ${remove('old ')}${replace('world', 'there')}${insert('!')}`;
+  yield* waitFor(0.5);
+});
+```
+
+## Tweening the whole text
+
+`text(value, duration)` is one edit to the new text. The node's `differ` pairs
+the words the two texts share, and its `transitions` move them. The text wraps
+as the node's properties say for the whole tween. To type the text in instead,
+pass an interpolation function such as `textLerp`:
+
+```tsx editor
+import {Txt, makeScene2D} from '@canvas-commons/2d';
+import {
+  createRef,
+  easeInOutCubic,
+  textLerp,
+  waitFor,
+} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(<Txt ref={txt} fill="white" text="Hello world" />);
+
+  yield* txt().text('Goodbye cruel world', 1);
+  yield* txt().text('Hello again', 1, easeInOutCubic, textLerp);
   yield* waitFor(0.5);
 });
 ```

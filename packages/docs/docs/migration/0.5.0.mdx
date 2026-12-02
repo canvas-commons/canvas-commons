@@ -161,6 +161,27 @@ node or one edit the `ReplacingDiffer`:
 yield * code().code.edit(1, {differ: ReplacingDiffer})`f(b, a);`;
 ```
 
+### `Txt` text tweens are edits
+
+0.4.0: `text(value, duration)` types the new text over the old one, and the text
+does not wrap during the tween unless the node has a fixed width. 0.5.0: the
+tween is one edit, like `text.edit`. `text()` holds the target from the first
+frame, the words move as the node's `differ` and `transitions` say, and the text
+wraps as its properties say. A cancelled tween ends at the target, and a clone
+copies the target. To keep typing, pass an interpolation function:
+
+```ts
+// 0.4.0
+yield * txt().text('Hello', 1);
+// 0.5.0
+yield * txt().text('Hello', 1, easeInOutCubic, textLerp);
+```
+
+A tween with an interpolation function, or on a `textPath`, writes the
+interpolated text on each frame, as in 0.4.0, and wraps it as the node's
+properties say. The protected `Txt.tweenText` is removed; the `text` signal runs
+the tween.
+
 ### `Latex` subclasses
 
 0.4.0: a subclass of `Latex` can override the protected `texToSvg`, `parseSVG`

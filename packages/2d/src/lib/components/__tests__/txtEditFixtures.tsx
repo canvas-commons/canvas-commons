@@ -64,11 +64,6 @@ export function expectContinuous(
   });
 }
 
-export function expectNoDoubledGlyphs(txt: Txt) {
-  const slots = glyphs(txt).map(glyph => glyph.slice(0, glyph.indexOf(':')));
-  expect(slots).toEqual([...new Set(slots)]);
-}
-
 export const Whole = 'A slow green turtle naps under the warm sun.';
 
 /** Glyphs of the `Fit` family are half as wide as the font is tall. */

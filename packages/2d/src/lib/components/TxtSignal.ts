@@ -1,4 +1,5 @@
 import {
+  DEFAULT,
   InterpolationFunction,
   Signal,
   SignalContext,
@@ -10,6 +11,9 @@ import {
   createSignal,
   deepLerp,
   easeInOutCubic,
+  isReactive,
+  unwrap,
+  waitFor,
 } from '@canvas-commons/core';
 import {
   ContentAdapter,
@@ -131,8 +135,6 @@ export class TxtSignalContext<TOwner>
 
   private readonly keys = createSignal<TxtKeys | null>(null);
 
-  private readonly tweenSettlers = new Set<() => void>();
-
   /** The units of the text this node lays out, keyed by the last edit. */
   public readonly units = createComputed(() => {
     const leaves = this.node.textLeaves();
@@ -178,22 +180,43 @@ export class TxtSignalContext<TOwner>
     return super.isTweening() || this.root().motion.entries.size() > 0;
   }
 
-  /** Let a later edit end a whole-text tween through `settle`; answer the call that ends it. */
-  public registerTween(settle: () => void): () => boolean {
-    const settler = () => {
-      this.tweening = false;
-      settle();
-    };
-    const settlers = this.root().tweenSettlers;
-    settlers.add(settler);
-    return () => settlers.delete(settler);
-  }
-
-  /** Make the edits in flight end at their targets, for a whole-text tween. */
-  public settleEdits() {
-    const root = this.root();
-    if (root.motion.entries.size() > 0) {
-      root.write(root.motion.finish(root.units()));
+  /** Tween as one edit, or interpolate on a text path or with the caller's interpolation. */
+  protected override *tween(
+    value: SignalValue<string> | typeof DEFAULT,
+    duration: number,
+    timingFunction: TimingFunction,
+    interpolationFunction: InterpolationFunction<string>,
+  ): ThreadGenerator {
+    if (
+      this.node.textRoot().textPath() !== null ||
+      interpolationFunction !== deepLerp
+    ) {
+      yield* super.tween(
+        value,
+        duration,
+        timingFunction,
+        interpolationFunction,
+      );
+      return;
+    }
+    const resolved = value === DEFAULT ? (this.getInitial() ?? '') : value;
+    const target = textOf(unwrap(resolved));
+    if (target === this.get()) {
+      yield* waitFor(duration);
+    } else {
+      const children = this.node.children();
+      if (children.length !== 1 || !(children[0] instanceof TxtLeaf)) {
+        this.save();
+      }
+      yield* this.animate(
+        units => this.template(units, [target], this.node.differ()),
+        duration,
+        {},
+        timingFunction,
+      );
+    }
+    if (isReactive(resolved) && this.get() === target) {
+      this.set(resolved);
     }
   }
 
@@ -204,7 +227,13 @@ export class TxtSignalContext<TOwner>
     return (strings, ...tags) =>
       this.animate(
         units =>
-          this.template(units, strings, tags, differ ?? this.node.differ()),
+          this.template(
+            units,
+            strings.flatMap((string, i) =>
+              i < tags.length ? [string, tags[i]] : [string],
+            ),
+            differ ?? this.node.differ(),
+          ),
         duration,
         transitions,
       );
@@ -381,15 +410,9 @@ export class TxtSignalContext<TOwner>
 
   private template(
     units: readonly ContentUnit<TxtPiece>[],
-    strings: TemplateStringsArray,
-    tags: TxtTag[],
+    all: readonly TxtTag[],
     differ: EditDiffer,
   ): ContentChange<TxtPiece> {
-    const all: TxtTag[] = [];
-    strings.forEach((string, i) => {
-      all.push(string);
-      if (i < tags.length) all.push(tags[i]);
-    });
     const spans = this.ownSpans();
     const current = this.texts(spans.map(span => span.leaf)).join('');
     const {replacements, moves} = templateReplacements(current, all, differ);
@@ -431,17 +454,8 @@ export class TxtSignalContext<TOwner>
     );
   }
 
-  private settleTweens() {
-    const settlers = this.root().tweenSettlers;
-    for (const settler of [...settlers]) {
-      settlers.delete(settler);
-      settler();
-    }
-  }
-
   private change(plan: TxtPlan): TOwner {
     const root = this.root();
-    this.settleTweens();
     const units = root.units();
     root.write(root.motion.apply(units, plan(units)));
     return this.owner;
@@ -456,7 +470,7 @@ export class TxtSignalContext<TOwner>
     const root = this.root();
     const own =
       this.node.textRoot() === this.node ? {} : this.node.transitions();
-    const edit = root.motion.animate(
+    return root.motion.animate(
       () => root.units(),
       units => root.write(units),
       plan,
@@ -468,19 +482,6 @@ export class TxtSignalContext<TOwner>
       timing,
       {...own, ...transitions},
     );
-    const {progress, leaving, arriving, moving} = edit;
-    return Object.assign(this.afterTweens(edit), {
-      progress,
-      leaving,
-      arriving,
-      moving,
-    });
-  }
-
-  /** Run `edit` once the whole-text tweens it interrupts have ended. */
-  private *afterTweens(edit: ThreadGenerator): ThreadGenerator {
-    this.settleTweens();
-    yield* edit;
   }
 
   private write(units: readonly ContentUnit<TxtPiece>[]) {

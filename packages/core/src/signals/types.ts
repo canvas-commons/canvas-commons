@@ -61,6 +61,9 @@ export interface SignalTween<TSetterValue, TValue extends TSetterValue> {
   ): SignalGenerator<TSetterValue, TValue>;
 }
 
+/** `'applied'` when a tweener has set its target itself, so the tween writes nothing as it ends. */
+export type TweenerResult = void | 'applied';
+
 export interface SignalExtensions<TSetterValue, TValue extends TSetterValue> {
   getter: SignalGetter<TValue>;
   setter: SignalSetter<TSetterValue>;
@@ -69,5 +72,5 @@ export interface SignalExtensions<TSetterValue, TValue extends TSetterValue> {
     time: number,
     timingFunction?: TimingFunction,
     interpolationFunction?: InterpolationFunction<TValue>,
-  ): ThreadGenerator;
+  ): ThreadGenerator<TweenerResult>;
 }

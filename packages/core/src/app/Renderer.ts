@@ -139,7 +139,7 @@ export class Renderer {
   }
 
   /**
-   * Export an individual frame.
+   * Export an individual frame, or reject with the error that stopped it.
    *
    * @remarks
    * This method always uses the default `ImageExporter`.
@@ -175,9 +175,10 @@ export class Renderer {
       }
     } catch (e: any) {
       this.project.logger.error(e);
+      throw e;
+    } finally {
+      this.lock.release();
     }
-
-    this.lock.release();
   }
 
   private async run(

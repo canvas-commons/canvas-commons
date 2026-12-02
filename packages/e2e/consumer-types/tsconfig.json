@@ -1,0 +1,9 @@
+{
+  "extends": "@canvas-commons/2d/tsconfig.project.json",
+  "compilerOptions": {
+    "strict": true,
+    "skipLibCheck": false,
+    "noEmit": true
+  },
+  "include": ["src"]
+}

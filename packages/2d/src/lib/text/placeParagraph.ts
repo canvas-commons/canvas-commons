@@ -155,7 +155,8 @@ export type PlacedParagraph = {
   readonly direction: TextDirection;
   /**
    * Right edge of the widest line's paint, which holds the gap after its last
-   * glyph as the platform's own measurement does.
+   * glyph as the platform's own measurement does, or of its fit when that is
+   * wider, so the lines break the same at this width.
    */
   readonly width: number;
   readonly height: number;
@@ -641,10 +642,8 @@ export function placeParagraph(
   for (let l = 0; l < drafts.length; l++) {
     const draft = drafts[l];
     const {line, pieces} = draft;
-    // The width a line was broken at absorbs the block's pixel rounding; the
-    // box a line is aligned in does not, so the block width bounds it.
     const right = Number.isFinite(line.segment.right)
-      ? Math.min(line.segment.right, options.blockWidth)
+      ? line.segment.right
       : Math.max(bounded, line.segment.left + draft.ink);
     const available = right - line.segment.left;
 
@@ -723,7 +722,11 @@ export function placeParagraph(
       width: line.width,
       justified,
     });
-    width = Math.max(width, left + lineInk + draft.trailing);
+    width = Math.max(
+      width,
+      left + lineInk + draft.trailing,
+      line.segment.left + line.fit,
+    );
   }
 
   return {lines, direction: options.direction, width, height: broken.height};

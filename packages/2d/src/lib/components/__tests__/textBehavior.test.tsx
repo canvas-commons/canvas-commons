@@ -441,16 +441,20 @@ describe('Txt in scenes people build', () => {
       for (let frame = 0; frame < 59; frame++) {
         yield;
         if (frame === 10 || frame === 20 || frame === 30) {
-          frames.push([probe.text(), probe.size().x, lineTexts(probe)]);
+          frames.push([
+            probe.text(),
+            Number(probe.size().x.toFixed(3)),
+            lineTexts(probe),
+          ]);
         }
       }
       yield* waitFor(0.2);
 
       expect(frames).toEqual([
-        ['pack my box with', 62, ['pack my', 'box', 'with']],
+        ['pack my box with', 61.6, ['pack my', 'box', 'with']],
         [
           'pack my box with five dozen li',
-          118,
+          117.6,
           ['pack my box', 'with five', 'dozen li'],
         ],
         [
@@ -525,7 +529,8 @@ describe('Txt in scenes people build', () => {
       children: [new Rect({size: [40, 40]}), probe, badge],
     });
 
-    expect([probe.size().x, probe.size().y]).toEqual([265, 80]);
+    expect(probe.size().x).toBeCloseTo(264.179);
+    expect(probe.size().y).toBe(80);
     expect(linesOf(probe)).toEqual([
       '0.000:0.000/text that flows around a',
       '20.000:0.000/badge placed beside it by',

@@ -40,6 +40,7 @@ import {
 } from '../content';
 import {cloneable, computed, initial, parser, signal} from '../decorators';
 import {alignSequences} from '../utils/diff';
+import {RecentCache} from '../utils/RecentCache';
 import {NoDelta, turnDelta} from './layoutMotion';
 import {Node} from './Node';
 import {Path} from './Path';
@@ -72,6 +73,9 @@ function rootExToEm(svg: string): string {
     );
   return rootTag + svg.slice(rootTagEnd);
 }
+
+// A reactive tex makes a new formula on every frame it changes.
+const MAX_FORMULAS = 256;
 
 // The pixels per ex that MathJax lays out with when the options name none.
 const MATHJAX_EX = 8;
@@ -446,8 +450,8 @@ export class Latex extends SVGNode {
     );
   })
   private static containerFontSize: number;
-  private static svgContentsPool: Record<string, string> = {};
-  private static layoutPool: Record<string, LatexLayout> = {};
+  private static svgContentsPool = new RecentCache<string>(MAX_FORMULAS);
+  private static layoutPool = new RecentCache<LatexLayout>(MAX_FORMULAS);
 
   /**
    * How every Latex node shows its edits, unless a node or a fragment says
@@ -735,7 +739,7 @@ export class Latex extends SVGNode {
   private layoutOf(parts: readonly string[]): LatexLayout {
     const subTexs = parts.map(sub => sub.trim());
     const key = `${JSON.stringify(subTexs)}::${JSON.stringify(this.options())}`;
-    const cached = Latex.layoutPool[key];
+    const cached = Latex.layoutPool.get(key);
     if (cached) {
       return cached;
     }
@@ -760,7 +764,7 @@ export class Latex extends SVGNode {
       ids: whole.nodes.map(characterId),
     };
     if (layout.size.x > 0 || layout.size.y > 0) {
-      Latex.layoutPool[key] = layout;
+      Latex.layoutPool.set(key, layout);
     }
     return layout;
   }
@@ -820,8 +824,8 @@ export class Latex extends SVGNode {
   private renderTex(tex: string): {svg: string; error: string | null} {
     const options = this.options();
     const src = `${tex}::${JSON.stringify(options)}`;
-    const svg = Latex.svgContentsPool[src] ?? convertTex(tex, options);
-    Latex.svgContentsPool[src] = svg;
+    const svg = Latex.svgContentsPool.get(src) ?? convertTex(tex, options);
+    Latex.svgContentsPool.set(src, svg);
 
     return {svg, error: svg.match(/data-mjx-error="(.*?)"/)?.[1] ?? null};
   }

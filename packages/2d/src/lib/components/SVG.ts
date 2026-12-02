@@ -24,6 +24,7 @@ import {PathMorpher, defaultMorpher} from '../morphers';
 import {DesiredLength, PossibleCanvasStyle} from '../partials';
 import {applyTransformDiff, getTransformDiff} from '../utils/diff';
 import {getDomContainer} from '../utils/domContainer';
+import {RecentCache} from '../utils/RecentCache';
 import {Circle, CircleProps} from './Circle';
 import {Img, ImgProps} from './Img';
 import {Layout} from './Layout';
@@ -32,6 +33,9 @@ import {Node} from './Node';
 import {Path, PathProps} from './Path';
 import {Rect, RectProps} from './Rect';
 import {Shape, ShapeProps} from './Shape';
+
+// A reactive svg string makes a new document on every frame it changes.
+const MAX_DOCUMENTS = 256;
 
 /**
  * Represent SVG shape.
@@ -100,7 +104,7 @@ export class SVG extends Shape {
     return element;
   })
   protected static containerElement: HTMLDivElement;
-  private static svgNodesPool: Record<string, SVGDocumentData> = {};
+  private static svgNodesPool = new RecentCache<SVGDocumentData>(MAX_DOCUMENTS);
 
   /**
    * SVG string to be rendered
@@ -507,7 +511,7 @@ export class SVG extends Shape {
    * @returns `SVGDocumentData` that can be used to build SVGDocument.
    */
   protected static parseSVGData(svg: string): SVGDocumentData {
-    const cached = SVG.svgNodesPool[svg];
+    const cached = SVG.svgNodesPool.get(svg);
     if (cached && (cached.size.x > 0 || cached.size.y > 0)) return cached;
 
     SVG.containerElement.innerHTML = svg;
@@ -571,7 +575,7 @@ export class SVG extends Shape {
       size,
       nodes,
     };
-    SVG.svgNodesPool[svg] = builder;
+    SVG.svgNodesPool.set(svg, builder);
     return builder;
   }
 

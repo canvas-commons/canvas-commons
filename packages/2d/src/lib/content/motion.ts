@@ -6,6 +6,7 @@ import {
   createMotionStack,
   createSignal,
 } from '@canvas-commons/core';
+import {Move, replacementStarts} from './moves';
 import {
   ContentBoxKey,
   ContentPieces,
@@ -144,22 +145,25 @@ export interface ContentAdapter<
   ): Iterable<[UnitKey, TSnapshot]>;
 }
 
-/** The target pieces of an edit, and which old ranges they replace. */
+/** The target pieces of an edit, which old ranges they replace, and which of those move. */
 export interface ContentChange<TPiece> {
   readonly next: readonly TPiece[];
   readonly replacements: readonly Replacement[];
+  readonly moves?: readonly Move[];
 }
 
 /**
  * A running edit. Its data is known before the first frame: `leaving` holds
  * the ranges of the source text the edit removes or replaces, `arriving` the
- * ranges of the target text it inserts or replaces, and `progress` goes from
- * 0 to 1 as the edit plays.
+ * ranges of the target text it inserts or replaces, `moving` the text it
+ * carries from one place to another, and `progress` goes from 0 to 1 as the
+ * edit plays.
  */
 export type ContentEdit<TRange> = ThreadGenerator & {
   readonly progress: SimpleSignal<number>;
   readonly leaving: TRange[];
   readonly arriving: TRange[];
+  readonly moving: {readonly before: TRange; readonly after: TRange}[];
 };
 
 /** The range that `text.slice(from, to)` covers, in the coordinates of a content type. */
@@ -340,7 +344,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
   /** Key `change.next` from `old` and add the entries that start the edit where `old` is drawn. */
   public apply(
     old: readonly ContentUnit<TPiece>[],
-    {next, replacements}: ContentChange<TPiece>,
+    {next, replacements, moves}: ContentChange<TPiece>,
     motion?: EditMotion<TChange>,
   ): ContentUnit<TPiece>[] {
     const {adapter, entries} = this;
@@ -365,7 +369,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     }
     const boxBefore = drawn(ContentBoxKey, oldLayout.size);
 
-    const rekeyed = rekey(adapter, old, next, replacements);
+    const rekeyed = rekey(adapter, old, next, replacements, moves);
     const heirs = new Map<UnitKey, UnitKey>();
     const inherit = (key: UnitKey, heir: UnitKey | null) => {
       if (heir === null) return;
@@ -449,7 +453,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
           key,
           origin.inserted === null
             ? {
-                role: 'staying',
+                role: origin.moved ? 'moving' : 'staying',
                 before: sourceSpan(
                   oldLines,
                   origin.offset,
@@ -506,21 +510,40 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     const progress = createSignal(0);
     const leaving: TRange[] = [];
     const arriving: TRange[] = [];
+    const moving: {before: TRange; after: TRange}[] = [];
     const planned = (units: readonly ContentUnit<TPiece>[]) => {
       const change = plan(units);
       const oldText = joinText(this.adapter, units);
       const newText = change.next
         .map(piece => this.adapter.text(piece))
         .join('');
+      const moves = change.moves ?? [];
+      const starts = replacementStarts(change.replacements);
       leaving.length = 0;
       arriving.length = 0;
-      let shift = 0;
-      for (const {from, to, length} of change.replacements) {
-        if (to > from) leaving.push(range(oldText, from, to));
-        const start = from + shift;
-        if (length > 0) arriving.push(range(newText, start, start + length));
-        shift += length - (to - from);
+      moving.length = 0;
+      for (const {from, to, at} of moves) {
+        moving.push({
+          before: range(oldText, from, to),
+          after: range(newText, at, at + to - from),
+        });
       }
+      change.replacements.forEach(({from, to, length}, i) => {
+        for (const [start, end] of without(
+          from,
+          to,
+          moves.map(move => [move.from, move.to]),
+        )) {
+          leaving.push(range(oldText, start, end));
+        }
+        for (const [start, end] of without(
+          starts[i],
+          starts[i] + length,
+          moves.map(move => [move.at, move.at + move.to - move.from]),
+        )) {
+          arriving.push(range(newText, start, end));
+        }
+      });
       return change;
     };
     const source = read();
@@ -537,7 +560,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
         timing,
         transitions,
       ),
-      {progress, leaving, arriving},
+      {progress, leaving, arriving, moving},
     );
   }
 
@@ -625,4 +648,21 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     }
     return null;
   }
+}
+
+/** The parts of `[from, to)` outside every one of `holes`. */
+function without(
+  from: number,
+  to: number,
+  holes: readonly (readonly [number, number])[],
+): [number, number][] {
+  const parts: [number, number][] = [];
+  let start = from;
+  for (const [holeFrom, holeTo] of [...holes].sort((a, b) => a[0] - b[0])) {
+    if (holeTo <= start || holeFrom >= to) continue;
+    if (holeFrom > start) parts.push([start, holeFrom]);
+    start = Math.max(start, holeTo);
+  }
+  if (start < to) parts.push([start, to]);
+  return parts;
 }

@@ -11,6 +11,8 @@ export type {
   OutgoingEntry,
   UnitPose,
 } from './content/motion';
+export {ReplacingDiffer} from './content/moves';
+export type {ContentDiff, EditDiffer, EditOptions, Move} from './content/moves';
 export {TypedTransitions} from './content/transitions';
 export type {
   DrawnUnit,

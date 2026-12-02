@@ -1,8 +1,8 @@
 import type {MotionEntry} from '@canvas-commons/core';
 import type {UnitKey} from './units';
 
-/** What the edit does to a unit. */
-export type UnitRole = 'staying' | 'arriving' | 'leaving';
+/** What the edit does to a unit: `moving` carries it to a new place out of order. */
+export type UnitRole = 'staying' | 'moving' | 'arriving' | 'leaving';
 
 /** A part of a content's source, with the line and column of each end. */
 export interface SourceSpan {

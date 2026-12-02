@@ -1,3 +1,4 @@
+export * from '../content/diff';
 export * from './CodeDiffer';
 export * from './CodeFragment';
 export * from './CodeHighlighter';
@@ -9,5 +10,4 @@ export * from './CodeSignal';
 export * from './CodeTokenizer';
 export type {CodeTransitions} from './codeTransitions';
 export * from './DefaultHighlightStyle';
-export * from './diff';
 export * from './LezerHighlighter';

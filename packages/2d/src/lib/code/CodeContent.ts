@@ -2,12 +2,12 @@ import {
   ContentChange,
   ContentPieces,
   ContentUnit,
+  EditDiffer,
   Replacement,
   UnitKey,
   createUnitKey,
   spliceContent,
 } from '../content';
-import {defaultDiffer} from './CodeDiffer';
 import {PossibleCodeFragment} from './CodeFragment';
 import {isCodeMetrics} from './CodeMetrics';
 import {CodePoint, CodeRange} from './CodeRange';
@@ -212,36 +212,12 @@ export function replaceRange(
   );
 }
 
-/** The edit that a diff of the two sources describes. */
-export function pairCode(
-  before: string,
-  after: string,
-  tokenize: CodeTokenizer,
-): Replacement[] {
-  const replacements: Replacement[] = [];
-  let offset = 0;
-  const scope = (code: string): CodeScope => ({progress: 0, fragments: [code]});
-  for (const fragment of defaultDiffer(scope(before), scope(after), tokenize)) {
-    if (typeof fragment === 'string') {
-      offset += fragment.length;
-    } else if (typeof fragment === 'object' && 'before' in fragment) {
-      const removed = fragmentText(fragment.before);
-      replacements.push({
-        from: offset,
-        to: offset + removed.length,
-        length: fragmentText(fragment.after).length,
-      });
-      offset += removed.length;
-    }
-  }
-  return replacements;
-}
-
 /** The edit of a template whose tags mark changes. */
 export function templateChange(
   current: string,
   tags: CodeTag[],
   tokenize: CodeTokenizer,
+  differ: EditDiffer,
 ): ContentChange<CodePiece> {
   const next: CodePiece[] = [];
   const replacements: Replacement[] = [];
@@ -261,8 +237,5 @@ export function templateChange(
   });
   return before === current
     ? {next, replacements}
-    : {
-        next,
-        replacements: pairCode(current, next.map(pieceText).join(''), tokenize),
-      };
+    : {next, ...differ.diff(current, next.map(pieceText).join(''), tokenize)};
 }

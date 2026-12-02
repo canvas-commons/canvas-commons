@@ -1,13 +1,15 @@
 import {Vector2, clampRemap} from '@canvas-commons/core';
-import {pairCode} from '../code/CodeContent';
 import {RawCodeFragment} from '../code/CodeFragment';
-import {defaultTokenize} from '../code/CodeTokenizer';
 import {
   ContentPieces,
   ContentTransitions,
   ContentUnit,
+  DefaultEditDiffer,
+  EditDiffer,
+  Move,
   Splice,
   createUnitKey,
+  defaultTokenize,
 } from '../content';
 import {segment} from '../text';
 import type {TxtLeaf} from './TxtLeaf';
@@ -147,9 +149,11 @@ export function insertionLeaf(
 export function templateReplacements(
   current: string,
   tags: readonly TxtTag[],
+  differ: EditDiffer,
 ): {
   next: string;
   replacements: {from: number; to: number; text: string}[];
+  moves: readonly Move[];
 } {
   let before = '';
   let next = '';
@@ -171,22 +175,30 @@ export function templateReplacements(
     }
   }
   if (before === current) {
-    return {next, replacements};
+    return {next, replacements, moves: []};
   }
-  return {next, replacements: diffReplacements(current, next)};
+  return {next, ...diffReplacements(current, next, differ)};
 }
 
-/** The replacements a word diff of two texts pairs. */
+/** The replacements a word diff of two texts pairs, and the words that move. */
 export function diffReplacements(
   before: string,
   after: string,
-): {from: number; to: number; text: string}[] {
+  differ: EditDiffer = DefaultEditDiffer,
+): {
+  replacements: {from: number; to: number; text: string}[];
+  moves: readonly Move[];
+} {
+  const diff = differ.diff(before, after, defaultTokenize);
   let shift = 0;
-  return pairCode(before, after, defaultTokenize).map(({from, to, length}) => {
-    const start = from + shift;
-    shift += length - (to - from);
-    return {from, to, text: after.slice(start, start + length)};
-  });
+  return {
+    replacements: diff.replacements.map(({from, to, length}) => {
+      const start = from + shift;
+      shift += length - (to - from);
+      return {from, to, text: after.slice(start, start + length)};
+    }),
+    moves: diff.moves,
+  };
 }
 
 /** The splices of replacements made in the text of a `Txt`'s own leaves. */

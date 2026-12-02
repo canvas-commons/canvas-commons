@@ -48,7 +48,9 @@ import {ghostUnitState, layoutUnitState, runState} from '../code/CodeUnitState';
 import {
   ContentBoxKey,
   ContentUnit,
+  DefaultEditDiffer,
   DrawnUnit,
+  EditDiffer,
   restPose,
   UnitKey,
   UnitPose,
@@ -157,6 +159,10 @@ export interface CodeProps extends ShapeProps {
    * {@inheritDoc Code.transitions}
    */
   transitions?: SignalValue<Partial<CodeTransitions>>;
+  /**
+   * {@inheritDoc Code.differ}
+   */
+  differ?: SignalValue<EditDiffer>;
 }
 
 interface CodeFont {
@@ -333,6 +339,9 @@ export class Code extends Shape {
    */
   public static defaultTransitions: CodeTransitions = DefaultCodeTransitions;
 
+  /** How every code node plans a tween to new code, unless a node says otherwise. */
+  public static defaultDiffer: EditDiffer = DefaultEditDiffer;
+
   /**
    * The code highlighter to use for this code node.
    *
@@ -420,6 +429,20 @@ export class Code extends Shape {
     Partial<CodeTransitions>,
     this
   >;
+
+  /**
+   * How this node plans a tween to new code: which text it replaces and which moves.
+   *
+   * @example
+   * Fade every change instead of moving text, for this node or for one edit:
+   * ```tsx
+   * <Code ref={code} differ={ReplacingDiffer} code={'f(a, b);'} />;
+   * yield* code().code.edit(1, {differ: ReplacingDiffer})`f(b, a);`;
+   * ```
+   */
+  @initial(() => Code.defaultDiffer)
+  @signal()
+  declare public readonly differ: SimpleSignal<EditDiffer, this>;
 
   /**
    * The currently selected code range.

@@ -17,6 +17,8 @@ import {
   ContentEdit,
   ContentMotion,
   ContentUnit,
+  EditDiffer,
+  EditOptions,
   editCall,
   spliceContent,
 } from '../content';
@@ -43,6 +45,9 @@ import {
 export type TxtMotion = ContentMotion<TxtPiece, TxtSnapshot, TxtChange>;
 
 type EditTransitions = Partial<TxtTransitions>;
+
+/** The transitions and the differ of one `Txt` edit. */
+export type TxtEditOptions = EditOptions<TxtTransitions>;
 
 type TxtEdit = ContentEdit<TxtRange>;
 
@@ -97,7 +102,7 @@ interface TxtRemove<TOwner> {
 }
 
 export interface TxtSignalHelpers<TOwner> {
-  edit(duration?: number, transitions?: EditTransitions): TagGenerator;
+  edit(duration?: number, options?: TxtEditOptions): TagGenerator;
   append: TxtModifier<TOwner>;
   prepend: TxtModifier<TOwner>;
   insert: TxtInsert<TOwner>;
@@ -194,11 +199,12 @@ export class TxtSignalContext<TOwner>
 
   public edit(
     duration: number = 0.6,
-    transitions?: EditTransitions,
+    {differ, ...transitions}: TxtEditOptions = {},
   ): TagGenerator {
     return (strings, ...tags) =>
       this.animate(
-        units => this.template(units, strings, tags),
+        units =>
+          this.template(units, strings, tags, differ ?? this.node.differ()),
         duration,
         transitions,
       );
@@ -377,6 +383,7 @@ export class TxtSignalContext<TOwner>
     units: readonly ContentUnit<TxtPiece>[],
     strings: TemplateStringsArray,
     tags: TxtTag[],
+    differ: EditDiffer,
   ): ContentChange<TxtPiece> {
     const all: TxtTag[] = [];
     strings.forEach((string, i) => {
@@ -385,11 +392,16 @@ export class TxtSignalContext<TOwner>
     });
     const spans = this.ownSpans();
     const current = this.texts(spans.map(span => span.leaf)).join('');
-    return spliceContent(
-      TxtPieces,
-      units,
-      txtSplices(spans, templateReplacements(current, all).replacements),
-    );
+    const {replacements, moves} = templateReplacements(current, all, differ);
+    const base = spans[0]?.start ?? 0;
+    return {
+      ...spliceContent(TxtPieces, units, txtSplices(spans, replacements)),
+      moves: moves.map(({from, to, at}) => ({
+        from: base + from,
+        to: base + to,
+        at: base + at,
+      })),
+    };
   }
 
   private modify(
@@ -456,8 +468,13 @@ export class TxtSignalContext<TOwner>
       timing,
       {...own, ...transitions},
     );
-    const {progress, leaving, arriving} = edit;
-    return Object.assign(this.afterTweens(edit), {progress, leaving, arriving});
+    const {progress, leaving, arriving, moving} = edit;
+    return Object.assign(this.afterTweens(edit), {
+      progress,
+      leaving,
+      arriving,
+      moving,
+    });
   }
 
   /** Run `edit` once the whole-text tweens it interrupts have ended. */

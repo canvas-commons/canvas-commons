@@ -149,6 +149,18 @@ const progress = createSignal(0);
 yield * all(code().selection(lines(2), 1), progress(1, 1));
 ```
 
+### Diffed `Code` and `Txt` edits move text
+
+0.4.0: text that a diffed tween removes in one place and inserts in another
+fades out and in. 0.5.0: it moves to its new place. To keep the fade, give a
+node or one edit the `ReplacingDiffer`:
+
+```tsx
+<Code differ={ReplacingDiffer} />;
+<Txt differ={ReplacingDiffer} />;
+yield * code().code.edit(1, {differ: ReplacingDiffer})`f(b, a);`;
+```
+
 ### `Latex` subclasses
 
 0.4.0: a subclass of `Latex` can override the protected `texToSvg`, `parseSVG`

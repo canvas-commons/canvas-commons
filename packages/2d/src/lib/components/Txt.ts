@@ -23,6 +23,8 @@ import {
 import {
   ContentBoxKey,
   ContentUnit,
+  DefaultEditDiffer,
+  EditDiffer,
   UnitKey,
   UnitPose,
   createUnitKey,
@@ -177,6 +179,7 @@ export interface TxtProps extends ShapeProps {
   children?: TxtChildren;
   text?: SignalValue<string>;
   transitions?: SignalValue<Partial<TxtTransitions>>;
+  differ?: SignalValue<EditDiffer>;
   autoSize?: SignalValue<boolean>;
   wrapMode?: SignalValue<TxtWrapMode>;
   overflowWrap?: SignalValue<OverflowWrapMode>;
@@ -512,6 +515,9 @@ export class Txt extends Shape {
    */
   public static defaultTransitions: TxtTransitions = DefaultTxtTransitions;
 
+  /** How every text node plans an edit that diffs, unless a node or an edit says otherwise. */
+  public static defaultDiffer: EditDiffer = DefaultEditDiffer;
+
   /**
    * The text of this node and of its spans; edit offsets count UTF-16 units of this node's own text.
    *
@@ -532,6 +538,11 @@ export class Txt extends Shape {
     Partial<TxtTransitions>,
     this
   >;
+
+  /** How this node plans an edit that diffs; see {@link Code.differ}. */
+  @initial(() => Txt.defaultDiffer)
+  @signal()
+  declare public readonly differ: SimpleSignal<EditDiffer, this>;
 
   /** The transitions this node uses, over the class defaults. */
   @computed()

@@ -20,6 +20,8 @@ import {
   ContentEdit,
   ContentMotion,
   ContentUnit,
+  EditDiffer,
+  EditOptions,
   Survivor,
   UnitKey,
   editCall,
@@ -33,7 +35,6 @@ import {
   codeRange,
   codeUnits,
   codeValue,
-  pairCode,
   pieceText,
   replaceRange,
   spliceUnits,
@@ -61,6 +62,9 @@ import {CodeTokenizer, defaultTokenize} from './CodeTokenizer';
 import {CodeTransitions, DefaultCodeTransitions} from './codeTransitions';
 
 type EditTransitions = Partial<CodeTransitions>;
+
+/** The transitions and the differ of one `Code` edit. */
+export type CodeEditOptions = EditOptions<CodeTransitions>;
 
 type CodeEdit = ContentEdit<CodeRange>;
 
@@ -111,7 +115,7 @@ type TagGenerator = (
 ) => CodeEdit;
 
 export interface CodeSignalHelpers<TOwner> {
-  edit(duration?: number, transitions?: EditTransitions): TagGenerator;
+  edit(duration?: number, options?: CodeEditOptions): TagGenerator;
   append: CodeModifier<TOwner>;
   prepend: CodeModifier<TOwner>;
   insert: CodeInsert<TOwner>;
@@ -247,7 +251,7 @@ export class CodeSignalContext<TOwner>
     yield* this.animate(
       units => ({
         next: target,
-        replacements: pairCode(
+        ...this.differ().diff(
           textOf(units),
           target.map(pieceText).join(''),
           this.tokenizer(),
@@ -267,7 +271,7 @@ export class CodeSignalContext<TOwner>
 
   public edit(
     duration: number = 0.6,
-    transitions?: EditTransitions,
+    {differ, ...transitions}: CodeEditOptions = {},
   ): TagGenerator {
     return (strings, ...tags) =>
       this.animate(
@@ -276,6 +280,7 @@ export class CodeSignalContext<TOwner>
             textOf(units),
             CODE(strings, ...tags),
             this.tokenizer(),
+            differ ?? this.differ(),
           ),
         duration,
         transitions,
@@ -461,6 +466,10 @@ export class CodeSignalContext<TOwner>
     const record = codeValue(this.motion.settle(units));
     this.keys(record);
     this.set(record.value);
+  }
+
+  private differ(): EditDiffer {
+    return this.drawnBy()?.differ() ?? Code.defaultDiffer;
   }
 
   private tokenizer(): CodeTokenizer {

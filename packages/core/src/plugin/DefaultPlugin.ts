@@ -1,4 +1,4 @@
-import {ImageExporter} from '../app';
+import {ImageExporter} from '../app/ImageExporter';
 import {makePlugin} from './makePlugin';
 
 /**

@@ -1,6 +1,7 @@
-import {MetaField, ObjectMetaField} from '../meta';
+import {MetaField} from '../meta/MetaField';
+import {ObjectMetaField} from '../meta/ObjectMetaField';
 import {Random} from './Random';
-import {SerializedTimeEvent} from './timeEvents';
+import type {SerializedTimeEvent} from './timeEvents/SerializedTimeEvent';
 
 /**
  * Create a runtime representation of the scene metadata.

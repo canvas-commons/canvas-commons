@@ -1,9 +1,12 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
 import {afterAll, beforeAll, describe, expect, test} from 'vitest';
-import {PlaybackManager, PlaybackStatus} from '../app';
-import {all, waitFor} from '../flow';
-import {endPlayback, startPlayback, useTime} from '../utils';
+import {PlaybackManager} from '../app/PlaybackManager';
+import {PlaybackStatus} from '../app/PlaybackStatus';
+import {all} from '../flow/all';
+import {waitFor} from '../flow/scheduling';
+import {endPlayback, startPlayback} from '../utils/usePlayback';
+import {useTime} from '../utils/useTime';
 import {cancel} from './cancel';
 import {join} from './join';
 import {spawn} from './spawn';

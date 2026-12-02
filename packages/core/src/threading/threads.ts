@@ -1,7 +1,9 @@
-import {decorate, threadable} from '../decorators';
-import {usePlayback} from '../utils';
+import {decorate} from '../decorators/decorate';
+import {threadable} from '../decorators/threadable';
+import {usePlayback} from '../utils/usePlayback';
 import {Thread} from './Thread';
-import {ThreadGenerator, isThreadGenerator} from './ThreadGenerator';
+import type {ThreadGenerator} from './ThreadGenerator';
+import {isThreadGenerator} from './ThreadGenerator';
 import {setTaskName} from './names';
 
 /**

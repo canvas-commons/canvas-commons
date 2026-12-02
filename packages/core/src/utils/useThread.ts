@@ -1,4 +1,4 @@
-import type {Thread} from '../threading';
+import type {Thread} from '../threading/Thread';
 import {DetailedError} from './DetailedError';
 
 const ThreadStack: Thread[] = [];

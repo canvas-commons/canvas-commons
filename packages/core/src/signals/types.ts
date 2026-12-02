@@ -1,6 +1,7 @@
-import type {ThreadGenerator} from '../threading';
-import type {InterpolationFunction, TimingFunction} from '../tweening';
-import {DEFAULT} from './symbols';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
+import type {TimingFunction} from '../tweening/timingFunctions';
+import type {DEFAULT} from './symbols';
 
 export type SignalValue<TValue> = TValue | (() => TValue);
 export type SignalGenerator<

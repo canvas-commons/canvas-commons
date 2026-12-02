@@ -1,4 +1,4 @@
-import {deprecate} from '../utils';
+import {deprecate} from '../utils/deprecate';
 
 /**
  * Create a deprecated decorator that marks methods as deprecated.

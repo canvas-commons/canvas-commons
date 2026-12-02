@@ -1,8 +1,9 @@
-import {Scene} from '../scenes';
-import {unwrap} from '../signals';
-import type {Color} from '../types';
-import {CanvasColorSpace, Vector2} from '../types';
-import {getContext} from '../utils';
+import type {Scene} from '../scenes/Scene';
+import {unwrap} from '../signals/utils';
+import type {CanvasColorSpace} from '../types/Canvas';
+import type {Color} from '../types/Color';
+import {Vector2} from '../types/Vector';
+import {getContext} from '../utils/getContext';
 
 export interface StageSettings {
   size: Vector2;

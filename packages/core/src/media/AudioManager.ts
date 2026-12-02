@@ -1,6 +1,6 @@
-import {Logger} from '../app';
-import {Sound} from '../scenes';
-import {useLogger} from '../utils';
+import type {Logger} from '../app/Logger';
+import type {Sound} from '../scenes/Sounds';
+import {useLogger} from '../utils/useScene';
 import {decibelsToAmplitude} from './decibelsToAmplitude';
 
 export class AudioManager {

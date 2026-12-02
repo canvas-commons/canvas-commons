@@ -1,11 +1,8 @@
-import type {
-  ExporterClass,
-  Player,
-  Presenter,
-  Project,
-  ProjectSettings,
-  Renderer,
-} from '../app';
+import type {ExporterClass} from '../app/Exporter';
+import type {Player} from '../app/Player';
+import type {Presenter} from '../app/Presenter';
+import type {Project, ProjectSettings} from '../app/Project';
+import type {Renderer} from '../app/Renderer';
 
 /**
  * Represents a runtime Canvas Commons plugin.

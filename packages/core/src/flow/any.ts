@@ -1,5 +1,7 @@
-import {decorate, threadable} from '../decorators';
-import {ThreadGenerator, join} from '../threading';
+import {decorate} from '../decorators/decorate';
+import {threadable} from '../decorators/threadable';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {join} from '../threading/join';
 
 decorate(any, threadable());
 /**

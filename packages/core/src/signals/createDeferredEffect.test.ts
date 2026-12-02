@@ -1,8 +1,9 @@
 import {afterAll, beforeAll, describe, expect, test, vi} from 'vitest';
-import {PlaybackManager, PlaybackStatus} from '../app';
-import {run} from '../flow';
-import {threads} from '../threading';
-import {endPlayback, startPlayback} from '../utils';
+import {PlaybackManager} from '../app/PlaybackManager';
+import {PlaybackStatus} from '../app/PlaybackStatus';
+import {run} from '../flow/run';
+import {threads} from '../threading/threads';
+import {endPlayback, startPlayback} from '../utils/usePlayback';
 import {createDeferredEffect} from './createDeferredEffect';
 import {createSignal} from './createSignal';
 

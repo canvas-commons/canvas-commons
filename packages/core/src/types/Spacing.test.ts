@@ -1,6 +1,6 @@
 import {describe, expect, test} from 'vitest';
-import {createSignal} from '../signals';
-import {Spacing} from '../types';
+import {createSignal} from '../signals/createSignal';
+import {Spacing} from './Spacing';
 
 describe('Spacing', () => {
   test('Correctly parses values', () => {

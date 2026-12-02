@@ -1,5 +1,5 @@
-import {createSignal} from '../signals';
-import {ThreadGenerator} from '../threading';
+import {createSignal} from '../signals/createSignal';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
 import {useTransition} from './useTransition';
 
 /**

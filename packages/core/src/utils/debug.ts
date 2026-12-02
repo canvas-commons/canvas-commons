@@ -1,4 +1,4 @@
-import {LogPayload} from '../app';
+import type {LogPayload} from '../app/Logger';
 import {useLogger} from './useScene';
 
 function stringify(value: any): string {

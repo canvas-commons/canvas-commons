@@ -1,5 +1,6 @@
-import {ValueDispatcher} from '../events';
-import type {Scene, SceneDescriptionReload, Slide} from '../scenes';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import type {Scene, SceneDescriptionReload} from '../scenes/Scene';
+import type {Slide} from '../scenes/Slides';
 
 export enum PlaybackState {
   Playing,

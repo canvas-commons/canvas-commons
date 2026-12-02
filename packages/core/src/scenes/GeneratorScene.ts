@@ -1,33 +1,35 @@
-import {Logger, PlaybackStatus} from '../app';
-import {decorate, threadable} from '../decorators';
-import {EventDispatcher, ValueDispatcher} from '../events';
-import {DependencyContext, SignalValue} from '../signals';
-import {
-  Thread,
-  ThreadGenerator,
-  isPromisable,
-  isPromise,
-  threads,
-} from '../threading';
-import {Vector2} from '../types';
-import {endPlayback, endScene, startPlayback, startScene} from '../utils';
+import type {Logger} from '../app/Logger';
+import type {PlaybackStatus} from '../app/PlaybackStatus';
+import {decorate} from '../decorators/decorate';
+import {threadable} from '../decorators/threadable';
+import {EventDispatcher} from '../events/EventDispatcher';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import {DependencyContext} from '../signals/DependencyContext';
+import type {SignalValue} from '../signals/types';
+import type {Thread} from '../threading/Thread';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import {isPromisable} from '../threading/ThreadGenerator';
+import {isPromise, threads} from '../threading/threads';
+import type {Vector2} from '../types/Vector';
+import {endPlayback, startPlayback} from '../utils/usePlayback';
+import {endScene, startScene} from '../utils/useScene';
 import {LifecycleEvents} from './LifecycleEvents';
 import {Random} from './Random';
-import {
+import type {
   CachedSceneData,
   FullSceneDescription,
   Scene,
   SceneDescriptionReload,
   SceneRenderEvent,
 } from './Scene';
-import {SceneMetadata} from './SceneMetadata';
+import type {SceneMetadata} from './SceneMetadata';
 import {SceneState} from './SceneState';
 import {Shaders} from './Shaders';
 import {Slides} from './Slides';
 import {Sounds} from './Sounds';
-import {Threadable} from './Threadable';
+import type {Threadable} from './Threadable';
 import {Variables} from './Variables';
-import {TimeEvents} from './timeEvents';
+import type {TimeEvents} from './timeEvents/TimeEvents';
 
 export interface ThreadGeneratorFactory<T> {
   (view: T): ThreadGenerator;

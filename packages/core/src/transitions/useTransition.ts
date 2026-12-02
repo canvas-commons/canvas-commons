@@ -1,5 +1,5 @@
-import {SignalValue} from '../signals/types';
-import {useScene} from '../utils';
+import type {SignalValue} from '../signals/types';
+import {useScene} from '../utils/useScene';
 
 /**
  * Transition to the current scene by altering the Context2D before scenes are rendered.

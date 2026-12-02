@@ -1,4 +1,4 @@
-import {getContext} from '../utils';
+import {getContext} from '../utils/getContext';
 
 let Canvas: HTMLCanvasElement;
 let Context: CanvasRenderingContext2D;

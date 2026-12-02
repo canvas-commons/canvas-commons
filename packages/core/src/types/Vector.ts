@@ -1,19 +1,16 @@
-import {
-  Signal,
-  SignalValue,
-  Vector2Signal,
-  Vector2SignalContext,
-} from '../signals';
-import {arcLerp} from '../tweening';
-import {
-  InterpolationFunction,
-  clamp,
-  map,
-} from '../tweening/interpolationFunctions';
-import {DEG2RAD, RAD2DEG} from '../utils';
-import {Matrix2D, PossibleMatrix2D} from './Matrix2D';
+import type {Signal} from '../signals/SignalContext';
+import type {SignalValue} from '../signals/types';
+import type {Vector2Signal} from '../signals/Vector2SignalContext';
+import {Vector2SignalContext} from '../signals/Vector2SignalContext';
+import {arcLerp} from '../tweening/arcLerp';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
+import {clamp, map} from '../tweening/interpolationFunctions';
+import {DEG2RAD, RAD2DEG} from '../utils/math';
+import type {PossibleMatrix2D} from './Matrix2D';
+import {Matrix2D} from './Matrix2D';
 import {Direction, Origin} from './Origin';
-import {EPSILON, Type, WebGLConvertible} from './Type';
+import type {Type, WebGLConvertible} from './Type';
+import {EPSILON} from './Type';
 
 export type SerializedVector2<T = number> = {
   x: T;

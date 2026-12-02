@@ -1,5 +1,5 @@
-import {ValueDispatcher} from '../events';
-import {useScene} from '../utils';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import {useScene} from '../utils/useScene';
 import type {Scene} from './Scene';
 
 export interface SoundSettings {

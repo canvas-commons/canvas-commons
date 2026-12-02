@@ -1,4 +1,4 @@
-import {Logger} from './Logger';
+import type {Logger} from './Logger';
 import includeWithoutPreprocessor from './__logs__/include-without-preprocessor';
 
 const SOURCE_URL_REGEX = /^\/\/# sourceURL=(.*)$/gm;

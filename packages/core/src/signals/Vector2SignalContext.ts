@@ -1,8 +1,10 @@
-import {InterpolationFunction, TimingFunction} from '../tweening';
-import {PossibleVector2, Vector2} from '../types';
-import {CompoundSignal, CompoundSignalContext} from './CompoundSignalContext';
-import {Signal} from './SignalContext';
-import {SignalExtensions, SignalGenerator, SignalValue} from './types';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
+import type {TimingFunction} from '../tweening/timingFunctions';
+import type {PossibleVector2, Vector2} from '../types/Vector';
+import type {CompoundSignal} from './CompoundSignalContext';
+import {CompoundSignalContext} from './CompoundSignalContext';
+import type {Signal} from './SignalContext';
+import type {SignalExtensions, SignalGenerator, SignalValue} from './types';
 
 export interface Vector2Edit<TOwner> {
   (callback: (current: Vector2) => SignalValue<PossibleVector2>): TOwner;

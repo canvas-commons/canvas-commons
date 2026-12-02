@@ -1,8 +1,8 @@
-import {MetaFile} from '../meta';
-import {Plugin} from '../plugin';
+import type {MetaFile} from '../meta/MetaFile';
 import DefaultPlugin from '../plugin/DefaultPlugin';
+import type {Plugin} from '../plugin/Plugin';
 import {Logger} from './Logger';
-import {Project, ProjectSettings, Versions} from './Project';
+import type {Project, ProjectSettings, Versions} from './Project';
 import {ProjectMetadata} from './ProjectMetadata';
 import {createSettingsMetadata} from './SettingsMetadata';
 

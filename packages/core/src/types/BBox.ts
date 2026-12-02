@@ -1,9 +1,15 @@
-import {CompoundSignal, CompoundSignalContext, SignalValue} from '../signals';
-import {InterpolationFunction, arcLerp, map} from '../tweening';
-import {PossibleMatrix2D} from './Matrix2D';
-import {PossibleSpacing, Spacing} from './Spacing';
-import {Type, WebGLConvertible} from './Type';
-import {PossibleVector2, Vector2} from './Vector';
+import type {CompoundSignal} from '../signals/CompoundSignalContext';
+import {CompoundSignalContext} from '../signals/CompoundSignalContext';
+import type {SignalValue} from '../signals/types';
+import {arcLerp} from '../tweening/arcLerp';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
+import {map} from '../tweening/interpolationFunctions';
+import type {PossibleMatrix2D} from './Matrix2D';
+import type {PossibleSpacing} from './Spacing';
+import {Spacing} from './Spacing';
+import type {Type, WebGLConvertible} from './Type';
+import type {PossibleVector2} from './Vector';
+import {Vector2} from './Vector';
 
 export type SerializedBBox = {
   x: number;

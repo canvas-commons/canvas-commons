@@ -1,7 +1,9 @@
-import {all} from '../flow';
-import {ThreadGenerator} from '../threading';
-import {Direction, Origin, Vector2} from '../types';
-import {useScene} from '../utils';
+import {all} from '../flow/all';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
+import type {Origin} from '../types/Origin';
+import {Direction} from '../types/Origin';
+import {Vector2} from '../types/Vector';
+import {useScene} from '../utils/useScene';
 import {useTransition} from './useTransition';
 
 /**

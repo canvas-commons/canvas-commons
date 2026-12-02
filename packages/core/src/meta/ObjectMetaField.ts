@@ -1,4 +1,4 @@
-import {ValueDispatcher} from '../events';
+import {ValueDispatcher} from '../events/ValueDispatcher';
 import {MetaField} from './MetaField';
 
 export type ValueOf<T extends Record<string, any>> = {

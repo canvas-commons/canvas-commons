@@ -1,13 +1,11 @@
-import {EventDispatcher} from '../events';
-import {
-  BoolMetaField,
-  EnumMetaField,
-  NumberMetaField,
-  ObjectMetaField,
-  ValueOf,
-} from '../meta';
-import {clamp} from '../tweening';
-import {CanvasOutputMimeType} from '../types';
+import {EventDispatcher} from '../events/EventDispatcher';
+import {BoolMetaField} from '../meta/BoolMetaField';
+import {EnumMetaField} from '../meta/EnumMetaField';
+import {NumberMetaField} from '../meta/NumberMetaField';
+import type {ValueOf} from '../meta/ObjectMetaField';
+import {ObjectMetaField} from '../meta/ObjectMetaField';
+import {clamp} from '../tweening/interpolationFunctions';
+import type {CanvasOutputMimeType} from '../types/Canvas';
 import type {Exporter} from './Exporter';
 import type {Logger} from './Logger';
 import type {Project} from './Project';

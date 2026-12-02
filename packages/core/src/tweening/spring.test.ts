@@ -1,9 +1,11 @@
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
 import {afterAll, beforeAll, describe, expect, test} from 'vitest';
-import {PlaybackManager, PlaybackStatus} from '../app';
-import {threads} from '../threading';
-import {endPlayback, startPlayback, useTime} from '../utils';
+import {PlaybackManager} from '../app/PlaybackManager';
+import {PlaybackStatus} from '../app/PlaybackStatus';
+import {threads} from '../threading/threads';
+import {endPlayback, startPlayback} from '../utils/usePlayback';
+import {useTime} from '../utils/useTime';
 import {spring} from './spring';
 
 describe('spring()', () => {

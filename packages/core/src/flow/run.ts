@@ -1,4 +1,5 @@
-import {setTaskName, ThreadGenerator} from '../threading';
+import {setTaskName} from '../threading/names';
+import type {ThreadGenerator} from '../threading/ThreadGenerator';
 /**
  * Turn the given generator function into a task.
  *

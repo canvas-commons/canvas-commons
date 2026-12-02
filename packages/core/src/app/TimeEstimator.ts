@@ -1,5 +1,5 @@
-import {ValueDispatcher} from '../events';
-import {clamp} from '../tweening';
+import {ValueDispatcher} from '../events/ValueDispatcher';
+import {clamp} from '../tweening/interpolationFunctions';
 
 /**
  * An estimate of the time remaining until the process is finished.

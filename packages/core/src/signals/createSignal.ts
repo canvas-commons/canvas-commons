@@ -1,5 +1,8 @@
-import {SignalContext, SignalValue, SimpleSignal} from '../signals';
-import {InterpolationFunction, deepLerp} from '../tweening';
+import type {InterpolationFunction} from '../tweening/interpolationFunctions';
+import {deepLerp} from '../tweening/interpolationFunctions';
+import type {SimpleSignal} from './SignalContext';
+import {SignalContext} from './SignalContext';
+import type {SignalValue} from './types';
 
 export function createSignal<TValue, TOwner = void>(
   initial?: SignalValue<TValue>,

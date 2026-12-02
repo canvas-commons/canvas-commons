@@ -105,21 +105,15 @@ export class Renderer {
     await this.lock.acquire();
     this.estimator.reset();
     this.state.current = RendererState.Working;
-    let result: RendererResult;
+    let result = RendererResult.Error;
     try {
       this.abortController = new AbortController();
       result = await this.run(settings, this.abortController.signal);
     } catch (e: any) {
       this.project.logger.error(e);
-      result = RendererResult.Error;
-      if (this.exporter) {
-        try {
-          await this.exporter.stop?.(result);
-        } catch (_) {
-          // do nothing
-        }
-        this.exporter = null;
-      }
+    } finally {
+      this.abortController = null;
+      result = await this.stopExporter(result);
     }
 
     this.estimator.update(1);
@@ -259,9 +253,22 @@ export class Renderer {
       result = RendererResult.Error;
     }
 
-    await this.exporter.stop?.(result);
-    this.exporter = null;
     return result;
+  }
+
+  private async stopExporter(result: RendererResult) {
+    const exporter = this.exporter;
+    this.exporter = null;
+    try {
+      await exporter?.stop?.(result);
+      return result;
+    } catch (e) {
+      this.project.logger.error({
+        message: e instanceof Error ? e.message : String(e),
+        stack: e instanceof Error ? e.stack : undefined,
+      });
+      return RendererResult.Error;
+    }
   }
 
   private async reloadScenes(settings: RendererSettings) {

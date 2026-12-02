@@ -327,7 +327,7 @@ export class Code extends Shape {
     return new CodeSignalContext<void>(
       initial,
       undefined,
-      highlighter,
+      highlighter ?? (() => Code.defaultHighlighter),
     ).toSignal();
   }
 
@@ -530,6 +530,7 @@ export class Code extends Shape {
       highlighter: Code.defaultHighlighter,
       ...props,
     });
+    this.code.context.drawWith(this);
   }
 
   /**

@@ -13,13 +13,13 @@ import {
   isReactive,
   unwrap,
 } from '@canvas-commons/core';
-import {Code} from '../components';
 import {
   ContentAdapter,
   ContentChange,
   ContentEdit,
   ContentMotion,
   ContentUnit,
+  DefaultEditDiffer,
   EditDiffer,
   EditOptions,
   Survivor,
@@ -159,6 +159,14 @@ export function nestedCode(piece: CodePiece): NestedCode | null {
   return null;
 }
 
+/** A node that draws a code signal as its own code. */
+export interface CodeHost {
+  highlighter(): CodeHighlighter | null;
+  differ(): EditDiffer;
+  resolvedTransitions(): CodeTransitions;
+  layoutUnits(units: readonly ContentUnit<CodePiece>[]): CodeLayout;
+}
+
 export class CodeSignalContext<TOwner>
   extends SignalContext<PossibleCodeScope, CodeScope, TOwner>
   implements CodeSignalHelpers<TOwner>
@@ -168,6 +176,9 @@ export class CodeSignalContext<TOwner>
 
   /** The keys of the value the last edit wrote. */
   private readonly keys = createSignal<CodeKeys | null>(null);
+
+  /** The node that draws this signal as its own code. */
+  private readonly host = createSignal<CodeHost | null>(null);
 
   /** The units of the value, keyed from `keys` when the value is the same. */
   public readonly units = createComputed(() =>
@@ -180,9 +191,6 @@ export class CodeSignalContext<TOwner>
     private readonly highlighter?: SignalValue<CodeHighlighter | null>,
   ) {
     super(initial, deepLerp, owner);
-    if (owner instanceof Code) {
-      this.highlighter ??= owner.highlighter;
-    }
     const adapter: ContentAdapter<CodePiece, CodeSnapshot, CodeChange> = {
       ...CodePieces,
       layout: units => this.layout(units),
@@ -216,6 +224,11 @@ export class CodeSignalContext<TOwner>
     }
   }
 
+  /** Plan and draw this signal's edits with `host`, the node that draws it. */
+  public drawWith(host: CodeHost) {
+    this.host(host);
+  }
+
   public override isTweening(): boolean {
     return this.motion.entries.size() > 0;
   }
@@ -237,7 +250,7 @@ export class CodeSignalContext<TOwner>
     duration: number,
     timingFunction: TimingFunction,
   ): ThreadGenerator {
-    const highlighter = unwrap(this.highlighter);
+    const highlighter = this.drawnHighlighter();
     if (highlighter) {
       yield (async () => {
         do {
@@ -409,6 +422,7 @@ export class CodeSignalContext<TOwner>
   public override dispose() {
     this.units.context.dispose();
     this.keys.context.dispose();
+    this.host.context.dispose();
     super.dispose();
   }
 
@@ -469,39 +483,30 @@ export class CodeSignalContext<TOwner>
   }
 
   private differ(): EditDiffer {
-    return this.drawnBy()?.differ() ?? Code.defaultDiffer;
+    return this.host()?.differ() ?? DefaultEditDiffer;
   }
 
   private tokenizer(): CodeTokenizer {
-    const highlighter = unwrap(this.highlighter);
+    const highlighter = this.drawnHighlighter();
     return highlighter
       ? (input: string) => highlighter.tokenize(input)
       : defaultTokenize;
   }
 
-  /** The Code node that draws this signal as its own code. */
-  private drawnBy(): Code | null {
-    const owner = this.owner;
-    return owner instanceof Code && owner.code.context === this ? owner : null;
-  }
-
   private transitions(): CodeTransitions {
-    return this.drawnBy()?.resolvedTransitions() ?? DefaultCodeTransitions;
+    return this.host()?.resolvedTransitions() ?? DefaultCodeTransitions;
   }
 
   private layout(units: readonly ContentUnit<CodePiece>[]): CodeLayout {
     return (
-      this.drawnBy()?.layoutUnits(units) ??
+      this.host()?.layoutUnits(units) ??
       new CodeLayout(units, this.motion, text => text.length, nestedCode)
     );
   }
 
   private drawnHighlighter(): CodeHighlighter | null {
-    return (
-      this.drawnBy()?.highlighter() ??
-      unwrap(this.highlighter) ??
-      Code.defaultHighlighter
-    );
+    const host = this.host();
+    return host ? host.highlighter() : (unwrap(this.highlighter) ?? null);
   }
 
   private *morphs(
@@ -509,7 +514,7 @@ export class CodeSignalContext<TOwner>
     after: string,
     survivors: readonly Survivor[],
   ): Iterable<[UnitKey, CodeSnapshot]> {
-    const highlighter = this.drawnBy()?.highlighter();
+    const highlighter = this.host()?.highlighter();
     const from = highlightOf(highlighter, before);
     const to = highlightOf(highlighter, after);
     if (!from || !to) {

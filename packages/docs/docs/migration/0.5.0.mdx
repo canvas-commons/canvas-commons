@@ -161,6 +161,21 @@ class MyLatex extends Latex {
 0.4.0: fades run in the first and last 30% of the time of the tween. 0.5.0: they
 run in the first and last 30% of the eased progress.
 
+### `SVGShapeData` names its kind
+
+0.4.0: `SVGShapeData.type` holds the class of the node it builds, and `props`
+are `ShapeProps`. 0.5.0: `kind` names the node, and `props` are the props of
+that node:
+
+```ts
+// 0.4.0
+if (data.type === Path) {
+}
+// 0.5.0
+if (data.kind === 'path') {
+}
+```
+
 ### `Latex` formula during a tween
 
 0.4.0: `tex()` returns the formula on screen until a `tex` tween ends. 0.5.0: it

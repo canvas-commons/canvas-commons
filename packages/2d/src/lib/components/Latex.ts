@@ -368,7 +368,8 @@ function vector(
   return new Vector2(value === undefined ? fallback : unwrap(value));
 }
 
-function glyphRest({props}: SVGShapeData): GlyphRest {
+function glyphRest(shape: SVGShapeData): GlyphRest {
+  const {props} = shape;
   const width = props.width === undefined ? null : unwrap(props.width);
   const height = props.height === undefined ? null : unwrap(props.height);
   return {
@@ -380,7 +381,7 @@ function glyphRest({props}: SVGShapeData): GlyphRest {
       typeof width === 'number' && typeof height === 'number'
         ? new Vector2(width, height)
         : null,
-    data: 'data' in props && typeof props.data === 'string' ? props.data : null,
+    data: shape.kind === 'path' ? unwrap(shape.props.data) : null,
     opacity: props.opacity === undefined ? 1 : unwrap(props.opacity),
   };
 }
@@ -1100,7 +1101,7 @@ export class Latex extends SVGNode {
           : transitions.pair(fromGlyphs, toGlyphs);
       for (const pair of glyphPairs) {
         const paired =
-          pair.from && pair.to && pair.from.data.type === pair.to.data.type
+          pair.from && pair.to && pair.from.data.kind === pair.to.data.kind
             ? pair.from
             : null;
         if (to !== null && pair.to) {

@@ -28,7 +28,7 @@ import {Circle, CircleProps} from './Circle';
 import {Img, ImgProps} from './Img';
 import {Layout} from './Layout';
 import {Line, LineProps} from './Line';
-import {Node, NodeProps} from './Node';
+import {Node} from './Node';
 import {Path, PathProps} from './Path';
 import {Rect, RectProps} from './Rect';
 import {Shape, ShapeProps} from './Shape';
@@ -43,17 +43,25 @@ export interface SVGShape {
   children?: SVGShape[];
 }
 
+/** What every kind of {@link SVGShapeData} holds. */
+export interface SVGShapeDataBase {
+  id: string;
+  children?: SVGShapeData[];
+}
+
 /**
- * Data of SVGShape.
+ * Data of SVGShape, keyed by the kind of node it builds.
  * This can used many times  because it do not reference parent SVG.
  * This must build into SVGShape
  */
-export interface SVGShapeData {
-  id: string;
-  type: new (props: NodeProps) => Node;
-  props: ShapeProps;
-  children?: SVGShapeData[];
-}
+export type SVGShapeData = SVGShapeDataBase &
+  (
+    | {kind: 'path'; props: PathProps}
+    | {kind: 'rect'; props: RectProps}
+    | {kind: 'circle'; props: CircleProps}
+    | {kind: 'line'; props: LineProps}
+    | {kind: 'image'; props: ImgProps}
+  );
 
 /**
  * Represent SVG document that contains SVG shapes.
@@ -183,16 +191,32 @@ export class SVG extends Shape {
    * Convert `SVGShapeData` to `SVGShape`.
    * @param data - `SVGShapeData` to convert.
    */
-  protected buildShape({id, type, props, children}: SVGShapeData): SVGShape {
-    const built = children?.map(ch => this.buildShape(ch));
+  protected buildShape(data: SVGShapeData): SVGShape {
+    const built = data.children?.map(ch => this.buildShape(ch));
     return {
-      id,
-      shape: new type({
-        children: built?.map(ch => ch.shape),
-        ...this.processElementStyle(props),
-      }),
+      id: data.id,
+      shape: this.buildNode(
+        data,
+        built?.map(ch => ch.shape),
+      ),
       children: built,
     };
+  }
+
+  private buildNode(data: SVGShapeData, children: Node[] | undefined): Node {
+    const style = this.elementStyle(data.props);
+    switch (data.kind) {
+      case 'path':
+        return new Path({...data.props, ...style, children});
+      case 'rect':
+        return new Rect({...data.props, ...style, children});
+      case 'circle':
+        return new Circle({...data.props, ...style, children});
+      case 'line':
+        return new Line({...data.props, ...style, children});
+      case 'image':
+        return new Img({...data.props, ...style, children});
+    }
   }
 
   /**
@@ -459,17 +483,12 @@ export class SVG extends Shape {
     return this.document().nodes.map(node => node.shape);
   }
 
-  /**
-   * Convert SVG colors in Shape properties to Canvas Commons colors.
-   * @param param - Shape properties.
-   * @returns Converted Shape properties.
-   */
-  private processElementStyle({
+  /** Convert the SVG colors of a shape to Canvas Commons colors. */
+  private elementStyle({
     fill,
     stroke,
     lineWidth,
     strokeFirst,
-    ...rest
   }: ShapeProps): ShapeProps {
     return {
       fill: fill === 'currentColor' ? this.fill : SVG.processSVGColor(fill),
@@ -479,7 +498,6 @@ export class SVG extends Shape {
           : SVG.processSVGColor(stroke),
       lineWidth: lineWidth || this.lineWidth,
       strokeFirst: strokeFirst ?? this.strokeFirst,
-      ...rest,
     };
   }
 
@@ -488,7 +506,7 @@ export class SVG extends Shape {
    * @param svg - And SVG string to be parsed.
    * @returns `SVGDocumentData` that can be used to build SVGDocument.
    */
-  protected static parseSVGData(svg: string) {
+  protected static parseSVGData(svg: string): SVGDocumentData {
     const cached = SVG.svgNodesPool[svg];
     if (cached && (cached.size.x > 0 || cached.size.y > 0)) return cached;
 
@@ -501,10 +519,7 @@ export class SVG extends Shape {
         message: 'Invalid SVG',
         object: svg,
       });
-      return {
-        size: new Vector2(0, 0),
-        nodes: [],
-      } as SVGDocumentData;
+      return {size: new Vector2(0, 0), nodes: []};
     }
 
     let viewBox = new BBox();
@@ -820,7 +835,7 @@ export class SVG extends Shape {
       viewportSize,
     );
     for (const shape of shapes) {
-      yield {id: shape.id, type: Rect, props: clip, children: [shape]};
+      yield {id: shape.id, kind: 'rect', props: clip, children: [shape]};
     }
   }
 
@@ -918,9 +933,8 @@ export class SVG extends Shape {
         viewport,
       );
     } else if (child.tagName === 'use') {
-      const hrefElement = svgRoot.querySelector(
-        (child as SVGUseElement).href.baseVal,
-      );
+      const href = child instanceof SVGUseElement ? child.href.baseVal : '';
+      const hrefElement = href ? svgRoot.querySelector(href) : null;
       if (!(hrefElement instanceof SVGGraphicsElement)) {
         useLogger().warn(`invalid SVG use tag. element "${child.outerHTML}"`);
         return;
@@ -942,13 +956,12 @@ export class SVG extends Shape {
       const transformation = transformMatrix;
       yield {
         id: id || 'path',
-        type: Path as unknown as new (props: NodeProps) => Node,
+        kind: 'path',
         props: {
           data,
-          tweenAlignPath: true,
           ...SVG.getMatrixTransformation(transformation),
           ...style,
-        } as PathProps,
+        },
       };
     } else if (child.tagName === 'rect') {
       const width = SVG.parseNumberAttribute(child, 'width');
@@ -962,14 +975,14 @@ export class SVG extends Shape {
 
       yield {
         id: id || 'rect',
-        type: Rect,
+        kind: 'rect',
         props: {
           width,
           height,
           radius: [rx, ry],
           ...SVG.getMatrixTransformation(transformation),
           ...style,
-        } as RectProps,
+        },
       };
     } else if (['circle', 'ellipse'].includes(child.tagName)) {
       const cx = SVG.parseNumberAttribute(child, 'cx');
@@ -986,12 +999,12 @@ export class SVG extends Shape {
 
       yield {
         id: id || child.tagName,
-        type: Circle,
+        kind: 'circle',
         props: {
           size,
           ...style,
           ...SVG.getMatrixTransformation(transformation),
-        } as CircleProps,
+        },
       };
     } else if (['line', 'polyline', 'polygon'].includes(child.tagName)) {
       const numbers =
@@ -999,30 +1012,25 @@ export class SVG extends Shape {
           ? ['x1', 'y1', 'x2', 'y2'].map(attr =>
               SVG.parseNumberAttribute(child, attr),
             )
-          : child
-              .getAttribute('points')!
-              .match(/-?[\d.e+-]+/g)!
-              .map(value => parseFloat(value));
-      const points = numbers.reduce<number[][]>((accum, current) => {
-        let last = accum.at(-1);
-        if (!last || last.length === 2) {
-          last = [];
-          accum.push(last);
-        }
-        last.push(current);
-        return accum;
-      }, []);
-
-      if (child.tagName === 'polygon') points.push(points[0]);
+          : (child.getAttribute('points')?.match(/-?[\d.e+-]+/g) ?? []).map(
+              value => parseFloat(value),
+            );
+      const points: Vector2[] = [];
+      for (let i = 0; i + 1 < numbers.length; i += 2) {
+        points.push(new Vector2(numbers[i], numbers[i + 1]));
+      }
+      if (child.tagName === 'polygon' && points.length > 0) {
+        points.push(points[0]);
+      }
 
       yield {
         id: id || child.tagName,
-        type: Line as unknown as new (props: NodeProps) => Node,
+        kind: 'line',
         props: {
           points,
           ...style,
           ...SVG.getMatrixTransformation(transformMatrix),
-        } as LineProps,
+        },
       };
     } else if (child.tagName === 'image') {
       const x = SVG.parseNumberAttribute(child, 'x');
@@ -1037,12 +1045,12 @@ export class SVG extends Shape {
 
       yield {
         id: id || child.tagName,
-        type: Img,
+        kind: 'image',
         props: {
           src: href,
           ...style,
           ...SVG.getMatrixTransformation(transformation),
-        } as ImgProps,
+        },
       };
     }
   }

@@ -36,6 +36,18 @@ export interface LayoutPin {
   readonly children: ReadonlyMap<Layout, Vector2> | null;
 }
 
+/** The scale of a child that enters or leaves `parent`: 0 is out, 1 is in. */
+export interface LayoutPresence {
+  readonly parent: Node;
+  readonly weight: SimpleSignal<number>;
+}
+
+/** The box a child leaving `parent` keeps, from the center of `parent`. */
+export interface LayoutExit {
+  readonly parent: Node;
+  readonly box: BBox;
+}
+
 /** A node the view draws above the scene, outside the clip and opacity of its parents. */
 export interface LayoutFlight {
   /** The opacity of the parents the node left. */

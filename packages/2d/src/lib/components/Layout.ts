@@ -1021,7 +1021,7 @@ export class Layout extends Node {
       box,
       size: box.size,
       offsets: view?.boxOffsets.get(this),
-      presence: view?.presences.get(this),
+      presence: this.inParent(view?.presences.get(this))?.weight,
       pin: parent ? view.pins.get(parent) : undefined,
     };
   }
@@ -1063,7 +1063,7 @@ export class Layout extends Node {
     const view = this.view();
     return {
       offsets: view?.boxOffsets.get(this),
-      presence: view?.presences.get(this),
+      presence: this.inParent(view?.presences.get(this))?.weight,
     };
   }
 
@@ -1367,19 +1367,9 @@ export class Layout extends Node {
 
   @computed()
   private participatingChildren(): Layout[] {
-    const queue = [...this.children()];
-    const result: Layout[] = [];
-    while (queue.length) {
-      const child = queue.shift();
-      if (child instanceof Layout) {
-        if (child.layoutEnabled()) {
-          result.push(child);
-        }
-      } else if (child) {
-        queue.unshift(...child.children());
-      }
-    }
-    return result;
+    return this.children()
+      .flatMap(child => child.outermostLayouts())
+      .filter(child => child.layoutEnabled());
   }
 
   @computed()
@@ -1640,7 +1630,7 @@ export class Layout extends Node {
     const node = this.yogaNode;
 
     const view = this.view();
-    const exit = view?.exits.get(this);
+    const exit = this.inParent(view?.exits.get(this))?.box;
     const held = exit?.size ?? view?.pins.get(this)?.size;
     const frozen = this.parentTransform()?.frozenChildSize(this) ?? null;
     node.setPositionType(
@@ -1831,22 +1821,34 @@ export class Layout extends Node {
     if (nodes.length === 0) {
       return;
     }
-    const entering = nodes.filter(is(Layout));
-    if (entering.length !== nodes.length) {
-      super.insert(nodes, index);
-      return;
+    const {presences, exits} = this.view();
+    const entering = nodes.filter(is(Node));
+    const records = entering.flatMap(root =>
+      root.outermostLayouts().map(child => ({
+        child,
+        weight: createSignal(
+          animate
+            ? 1
+            : (child.inParent(presences.get(child))?.weight() ??
+                (root.parent() ? 1 : 0)),
+        ),
+      })),
+    );
+
+    const scope = new Set(this.motionScope());
+    for (const root of entering) {
+      const parent = root.parent();
+      if (parent) {
+        [root, ...root.findAll(() => true), ...parent.flexTree()].forEach(
+          node => scope.add(node),
+        );
+      }
     }
 
-    const {presences, exits} = this.view();
-    const records = entering.map(child => ({
-      child,
-      presence: createSignal(animate ? 1 : child.presence()),
-    }));
-
-    const motion = this.offsetLayout(this.motionScope(), () => {
-      super.insert(entering, index);
-      for (const {child, presence} of records) {
-        presences.set(child, presence);
+    const motion = this.offsetLayout(scope, () => {
+      super.insert(nodes, index);
+      for (const {child, weight} of records) {
+        presences.set(child, {parent: child.parent() ?? this, weight});
         exits.delete(child);
       }
     });
@@ -1854,16 +1856,16 @@ export class Layout extends Node {
     try {
       yield* all(
         motion.progress(1, duration, timing),
-        ...records.map(({child, presence}) =>
+        ...records.map(({child, weight}) =>
           animate
             ? animate(child, duration, timing)
-            : presence(1, duration, timing),
+            : weight(1, duration, timing),
         ),
       );
     } finally {
       motion.release();
-      for (const {child, presence} of records) {
-        if (presences.get(child) === presence) {
+      for (const {child, weight} of records) {
+        if (presences.get(child)?.weight === weight) {
           presences.delete(child);
         }
       }
@@ -1878,8 +1880,10 @@ export class Layout extends Node {
     animate?: LayoutAnimateCallback,
   ): ThreadGenerator {
     const {presences, exits} = this.view();
-    const presence = createSignal(node.presence());
-    const exit = node.flowBox();
+    const parent = node.parent() ?? this;
+    const presence = {parent, weight: createSignal(node.presence())};
+    const box = node.flowBox();
+    const exit = box && {parent, box};
 
     const motion = this.offsetLayout(this.motionScope(), () => {
       presences.set(node, presence);
@@ -1893,21 +1897,35 @@ export class Layout extends Node {
         motion.progress(1, duration, timing),
         animate
           ? animate(node, duration, timing)
-          : presence(0, duration, timing),
+          : presence.weight(0, duration, timing),
       );
     } finally {
       motion.release();
       if (presences.get(node) === presence) {
         presences.delete(node);
-        exits.delete(node);
-        node.remove();
+        if (exits.get(node) === exit) {
+          exits.delete(node);
+        }
+        if (node.parent() === parent) {
+          node.remove();
+        }
       }
     }
   }
 
   /** The scale this node is drawn with as a child that enters or leaves. */
   private presence(): number {
-    return this.view().presences.get(this)?.() ?? (this.parent() ? 1 : 0);
+    return (
+      this.inParent(this.view().presences.get(this))?.weight() ??
+      (this.parent() ? 1 : 0)
+    );
+  }
+
+  /** `entry` while this node is still in the parent it belongs to. */
+  private inParent<T extends {readonly parent: Node}>(
+    entry: T | undefined,
+  ): T | undefined {
+    return entry?.parent === this.parent() ? entry : undefined;
   }
 
   /** The Yoga box of this node from the center of the parent that places it. */
@@ -2133,6 +2151,10 @@ export class Layout extends Node {
     return {progress, release: () => view.boxOffsets.release(progress)};
   }
 
+  public override outermostLayouts(): Layout[] {
+    return [this];
+  }
+
   public override flexPlacement(): FlexPlacement | null {
     return this.canLayoutChildren()
       ? {
@@ -2241,7 +2263,9 @@ export class Layout extends Node {
     interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
   ): ThreadGenerator {
     const {exits} = this.view();
-    const exit = this.flowBox();
+    const box = this.flowBox();
+    const parent = this.parent();
+    const exit = box && parent && {parent, box};
     const motion = this.offsetLayout(
       this.flexTree(),
       () => exit && exits.set(this, exit),
@@ -2255,7 +2279,9 @@ export class Layout extends Node {
       );
     } finally {
       motion.release();
-      exits.delete(this);
+      if (exits.get(this) === exit) {
+        exits.delete(this);
+      }
     }
   }
 

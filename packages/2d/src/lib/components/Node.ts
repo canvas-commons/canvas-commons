@@ -67,6 +67,7 @@ import {
 import type {Scene2D} from '../scenes/Scene2D';
 import {useScene2D} from '../scenes/useScene2D';
 import {drawLine} from '../utils';
+import type {Layout} from './Layout';
 import {
   BoxOffset,
   FlexPlacement,
@@ -1027,6 +1028,11 @@ export class Node implements Promisable<Node> {
   /** The flex tree this node is in. @internal */
   public flexTree(): Node[] {
     return this.parent()?.flexTree() ?? [];
+  }
+
+  /** The first Layouts at or below this node, looking through plain nodes. @internal */
+  public outermostLayouts(): Layout[] {
+    return this.children().flatMap(child => child.outermostLayouts());
   }
 
   /** The children this node places with flex, or `null` when it places none. @internal */

@@ -1,5 +1,4 @@
 import {
-  BBox,
   PlaybackState,
   SimpleSignal,
   createMotionStack,
@@ -10,7 +9,13 @@ import {computed, initial, signal} from '../decorators';
 import {nodeName} from '../decorators/nodeName';
 import {useScene2D} from '../scenes/useScene2D';
 import type {Layout} from './Layout';
-import type {BoxOffset, LayoutFlight, LayoutPin} from './layoutMotion';
+import type {
+  BoxOffset,
+  LayoutExit,
+  LayoutFlight,
+  LayoutPin,
+  LayoutPresence,
+} from './layoutMotion';
 import type {Node} from './Node';
 import {Rect, RectProps} from './Rect';
 
@@ -37,11 +42,11 @@ export class View2D extends Rect {
   /** The nodes this view draws above its children in a transition. @internal */
   public readonly flights = createSignalMap<Node, LayoutFlight>();
 
-  /** The scale of each child that enters or leaves a layout: 0 is out, 1 is in. @internal */
-  public readonly presences = createSignalMap<Layout, SimpleSignal<number>>();
+  /** The presence of each child that enters or leaves a layout. @internal */
+  public readonly presences = createSignalMap<Layout, LayoutPresence>();
 
-  /** The box each leaving child keeps, from the center of its flex parent. @internal */
-  public readonly exits = createSignalMap<Layout, BBox>();
+  /** The exit of each child that leaves a layout. @internal */
+  public readonly exits = createSignalMap<Layout, LayoutExit>();
 
   /** The pin of each layout that `freezeLayout` holds. @internal */
   public readonly pins = createSignalMap<Layout, LayoutPin>();

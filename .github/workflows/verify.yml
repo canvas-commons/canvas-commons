@@ -261,3 +261,4 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm run build
       - run: pnpm run lint:packages
+      - run: pnpm run lint:consumer-types

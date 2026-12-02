@@ -3,27 +3,27 @@
 
 declare module '*?img' {
   const value: Promise<HTMLImageElement>;
-  export = value;
+  export default value;
 }
 
 declare module '*?anim' {
   const value: Promise<HTMLImageElement[]>;
-  export = value;
+  export default value;
 }
 
 declare module '*.csv' {
   const value: unknown;
-  export = value;
+  export default value;
 }
 
 declare module '*.glsl' {
   const value: string;
-  export = value;
+  export default value;
 }
 
 declare module '*?scene' {
   const value: import('@canvas-commons/core').FullSceneDescription;
-  export = value;
+  export default value;
 }
 
 declare type Callback = (...args: any[]) => void;

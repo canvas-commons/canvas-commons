@@ -35,10 +35,8 @@ import {
 import {CodePiece} from '../code/CodeContent';
 import {
   CodeCells,
-  CodeEmbed,
   CodeFragmentDrawingInfo,
   CodeLayout,
-  CodeMotion,
   CodeRegion,
   CodeSnapshot,
   colorAt,
@@ -46,9 +44,11 @@ import {
   highlightOf,
 } from '../code/CodeLayout';
 import {CodeTransitions, DefaultCodeTransitions} from '../code/codeTransitions';
+import {ghostUnitState, layoutUnitState, runState} from '../code/CodeUnitState';
 import {
   ContentBoxKey,
   ContentUnit,
+  DrawnUnit,
   restPose,
   UnitKey,
   UnitPose,
@@ -59,6 +59,8 @@ import {sharedMeasurementContext} from '../utils/measurement';
 import {Shape, ShapeProps} from './Shape';
 
 /**
+ * Draws one run of code: `selection` goes from 0 to 1 as the run is selected.
+ *
  * @experimental
  */
 export interface DrawTokenHook {
@@ -68,8 +70,31 @@ export interface DrawTokenHook {
     position: Vector2,
     color: string,
     selection: number,
+    unit: DrawnUnit,
   ): void;
 }
+
+/**
+ * Draws what belongs to a line of code, at the place the line starts.
+ *
+ * @experimental
+ */
+export interface DrawLineHook {
+  (ctx: CanvasRenderingContext2D, position: Vector2, unit: DrawnUnit): void;
+}
+
+/** Draws a run in its color, dimming it as it leaves the selection. */
+export const DrawToken: DrawTokenHook = (
+  ctx,
+  text,
+  position,
+  color,
+  selection,
+) => {
+  ctx.fillStyle = color;
+  ctx.globalAlpha *= map(0.2, 1, selection);
+  ctx.fillText(text, position.x, position.y);
+};
 
 /**
  * Describes custom drawing logic used by the Code node.
@@ -81,18 +106,34 @@ export interface DrawHooks {
    * Custom drawing logic for individual code tokens.
    *
    * @example
+   * Hide the lines in `secret` with a bar that follows its token through an
+   * edit:
    * ```ts
-   * token(ctx, text, position, color, selection) {
-   *   const blur = map(3, 0, selection);
-   *   const alpha = map(0.5, 1, selection);
-   *   ctx.globalAlpha *= alpha;
-   *   ctx.filter = `blur(${blur}px)`;
-   *   ctx.fillStyle = color;
-   *   ctx.fillText(text, position.x, position.y);
+   * token(ctx, text, position, color, selection, unit) {
+   *   if (secret().has(unit.line)) {
+   *     ctx.fillStyle = color;
+   *     ctx.fillRect(position.x, position.y, ctx.measureText(text).width, 20);
+   *   } else {
+   *     DrawToken(ctx, text, position, color, selection, unit);
+   *   }
    * }
    * ```
    */
-  token: DrawTokenHook;
+  token?: DrawTokenHook;
+  /**
+   * Custom drawing for each line, empty ones included, before its tokens.
+   * `position` is where the line starts; `unit` is the unit it starts with.
+   *
+   * @example
+   * Number each line, counting from its old number to its new one:
+   * ```ts
+   * line(ctx, position, unit) {
+   *   const line = unit.progress < 0.5 && unit.before ? unit.before.start[0] : unit.line;
+   *   ctx.fillText(`${line + 1}`, position.x - 60, position.y);
+   * }
+   * ```
+   */
+  line?: DrawLineHook;
 }
 
 export interface CodeProps extends ShapeProps {
@@ -151,7 +192,16 @@ function sameSelected(a: readonly boolean[], b: readonly boolean[]) {
   return a.every((value, i) => value === b[i]);
 }
 
+interface CodeLineDrawingInfo {
+  readonly position: Vector2;
+  readonly alpha: number;
+  readonly scale: number;
+  readonly unit: DrawnUnit;
+}
+
 interface CodeDrawingInfo {
+  /** The unit each drawn line starts with. */
+  lines: CodeLineDrawingInfo[];
   fragments: CodeFragmentDrawingInfo[];
   /** Code that edits removed and still draw. */
   ghosts: CodeFragmentDrawingInfo[];
@@ -163,36 +213,56 @@ const CharacterCells: CodeCells = text => text.length;
 
 /** The pose of a unit inside the units of the signals it is nested in. */
 function embeddedPose(
-  motion: CodeMotion,
+  {motion, embeds}: CodeRegion,
   key: UnitKey,
-  embeds: readonly CodeEmbed[],
   rest: UnitPose,
   transitions: CodeTransitions,
 ): UnitPose {
   let pose = motion.pose(key, rest, transitions);
   for (let i = embeds.length - 1; i >= 0; i--) {
-    pose = embeds[i].motion.pose(embeds[i].key, pose, transitions);
+    pose = embeds[i].region.motion.pose(embeds[i].key, pose, transitions);
   }
   return pose;
 }
 
-function snapshotRuns(
-  snapshot: CodeSnapshot,
-  cells: CodeCells,
-): {text: string; offset: Vector2; color: string | null}[] {
-  const runs: {text: string; offset: Vector2; color: string | null}[] = [];
+interface SnapshotRun {
+  readonly text: string;
+  readonly offset: Vector2;
+  readonly color: string | null;
+  /** The offset of the run in the snapshot text. */
+  readonly from: number;
+  /** The row and the column of the run, from the start of the snapshot. */
+  readonly point: CodePoint;
+}
+
+function snapshotRuns(snapshot: CodeSnapshot, cells: CodeCells): SnapshotRun[] {
+  const runs: SnapshotRun[] = [];
   let at = Vector2.zero;
+  let row = 0;
+  let lineStart = 0;
   for (const {from, to, color} of snapshot.colors) {
-    const lines = snapshot.text.slice(from, to).split('\n');
-    lines.forEach((text, index) => {
-      if (index > 0) {
-        at = new Vector2(-snapshot.column, at.y + 1);
-      }
-      if (text.length > 0) {
-        runs.push({text, offset: at, color});
-        at = at.addX(cells(text));
-      }
-    });
+    let offset = from;
+    snapshot.text
+      .slice(from, to)
+      .split('\n')
+      .forEach((text, index) => {
+        if (index > 0) {
+          at = new Vector2(-snapshot.column, at.y + 1);
+          row++;
+          lineStart = offset;
+        }
+        if (text.length > 0) {
+          runs.push({
+            text,
+            offset: at,
+            color,
+            from: offset,
+            point: [row, offset - lineStart],
+          });
+          at = at.addX(cells(text));
+        }
+        offset += text.length + 1;
+      });
   }
   return runs;
 }
@@ -308,13 +378,7 @@ export class Code extends Shape {
    * />
    * ```
    */
-  @initial<DrawHooks>({
-    token(ctx, text, position, color, selection) {
-      ctx.fillStyle = color;
-      ctx.globalAlpha *= map(0.2, 1, selection);
-      ctx.fillText(text, position.x, position.y);
-    },
-  })
+  @initial<DrawHooks>({})
   @signal()
   declare public readonly drawHooks: SimpleSignal<DrawHooks, this>;
 
@@ -726,7 +790,13 @@ export class Code extends Shape {
   protected drawingInfo(): CodeDrawingInfo {
     const font = this.codeFont();
     if (!font) {
-      return {fragments: [], ghosts: [], verticalOffset: 0, fontHeight: 0};
+      return {
+        lines: [],
+        fragments: [],
+        ghosts: [],
+        verticalOffset: 0,
+        fontHeight: 0,
+      };
     }
     const layout = this.contentLayout();
     const runs = this.codeRuns();
@@ -746,6 +816,7 @@ export class Code extends Shape {
       fill: string,
       time: number,
       cursor: Vector2,
+      unit: DrawnUnit,
     ): CodeFragmentDrawingInfo => ({
       text: run.text,
       position: pose.position.add(run.offset).mul(grid),
@@ -759,18 +830,44 @@ export class Code extends Shape {
       alpha: pose.opacity,
       scale: pose.scale,
       reveal: pose.reveal,
+      unit,
     });
 
+    const line = (pose: UnitPose, unit: DrawnUnit): CodeLineDrawingInfo => ({
+      position: pose.position.mul(grid),
+      alpha: pose.opacity,
+      scale: pose.scale,
+      unit,
+    });
+
+    const lines: CodeLineDrawingInfo[] = [];
     const fragments: CodeFragmentDrawingInfo[] = [];
     layout.units.forEach((unit, index) => {
       const pose = embeddedPose(
-        unit.motion,
+        unit.region,
         unit.key,
-        unit.embeds,
         restPose(unit.start),
         transitions,
       );
-      const morphs = unit.motion.morphs(unit.key, transitions);
+      const morphs = unit.region.motion.morphs(unit.key, transitions);
+      const start = layout.point(unit.from);
+      const state = layoutUnitState(layout, unit);
+      if (start[1] === 0) lines.push(line(pose, state));
+      const last = index === layout.units.length - 1;
+      let row = 0;
+      for (
+        let i = unit.text.indexOf('\n');
+        i !== -1;
+        i = unit.text.indexOf('\n', i + 1)
+      ) {
+        row++;
+        if (i + 1 < unit.text.length || last) {
+          const position = pose.position.add(new Vector2(-unit.start.x, row));
+          lines.push(
+            line({...pose, position}, runState(state, i + 1, 0, [row, 0])),
+          );
+        }
+      }
       for (const run of runs[index]) {
         let fill = run.color ?? fallback;
         if (morphs.length > 0) {
@@ -784,25 +881,29 @@ export class Code extends Shape {
           }
           fill = color.serialize();
         }
+        const row = run.cursor.y - start[0];
+        const column = row === 0 ? run.cursor.x - start[1] : run.cursor.x;
         fragments.push(
-          info(run, pose, fill, selectionTime(run.selected), run.cursor),
+          info(
+            run,
+            pose,
+            fill,
+            selectionTime(run.selected),
+            run.cursor,
+            runState(state, run.from, run.text.length, [row, column]),
+          ),
         );
       }
     });
 
     const ghosts: CodeFragmentDrawingInfo[] = [];
     const selections = [...steps.map(step => step.from), this.selection()];
-    const regions: [CodeMotion, CodeRegion][] = [
-      [this.code.context.motion, {from: 0, embeds: []}],
-      ...layout.regions,
-    ];
-    for (const [motion, region] of regions) {
-      for (const [key, ghost] of motion.ghosts()) {
+    for (const region of layout.regions) {
+      for (const [key, ghost] of region.motion.ghosts()) {
         const anchor = region.from + ghost.anchor;
         const pose = embeddedPose(
-          motion,
+          region,
           key,
-          region.embeds,
           restPose(layout.caret(anchor).add(ghost.relative)),
           transitions,
         );
@@ -811,13 +912,25 @@ export class Code extends Shape {
         const time = selectionTime(
           selections.map(one => isPointInCodeSelection([row, column], one)),
         );
+        const state = ghostUnitState(layout, region, key, anchor);
+        if (state.before?.start[1] === 0) lines.push(line(pose, state));
         for (const run of snapshotRuns(ghost.snapshot, font.cells)) {
-          ghosts.push(info(run, pose, run.color ?? fallback, time, cursor));
+          ghosts.push(
+            info(
+              run,
+              pose,
+              run.color ?? fallback,
+              time,
+              cursor,
+              runState(state, run.from, run.text.length, run.point),
+            ),
+          );
         }
       }
     }
 
     return {
+      lines,
       fragments,
       ghosts,
       verticalOffset: font.verticalOffset,
@@ -855,6 +968,23 @@ export class Code extends Shape {
     );
 
     const drawHooks = this.drawHooks();
+    const drawLine = drawHooks.line;
+    const drawToken = drawHooks.token ?? DrawToken;
+    if (drawLine) {
+      for (const info of drawingInfo.lines) {
+        if (info.alpha <= 0) continue;
+        context.save();
+        context.globalAlpha *= info.alpha;
+        let position = info.position;
+        if (info.scale !== 1) {
+          context.translate(position.x, position.y);
+          context.scale(info.scale, info.scale);
+          position = Vector2.zero;
+        }
+        drawLine(context, position, info.unit);
+        context.restore();
+      }
+    }
     for (const info of [...drawingInfo.ghosts, ...drawingInfo.fragments]) {
       const text = info.text.slice(
         0,
@@ -869,7 +999,7 @@ export class Code extends Shape {
         context.scale(info.scale, info.scale);
         position = Vector2.zero;
       }
-      drawHooks.token(context, text, position, info.fill, info.time);
+      drawToken(context, text, position, info.fill, info.time, info.unit);
       context.restore();
     }
 

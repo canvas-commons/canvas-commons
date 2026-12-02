@@ -114,6 +114,22 @@ const [fragments, index] = extractRange(range, tags);
 yield * code().code.replace(range, 'new code', 0.6);
 ```
 
+### `Code` draw hooks
+
+0.4.0: `DrawHooks.token` is required, and the default `drawHooks` holds one.
+0.5.0: `token` is optional, the default `drawHooks` is empty, and the hook gets
+the unit it draws as a sixth argument. A hook that wraps another must pass the
+unit on, and fall back to `DrawToken` when the other has no `token`:
+
+```ts
+// 0.4.0
+const {token} = code().drawHooks();
+token(ctx, text, position, color, selection);
+// 0.5.0
+const token = code().drawHooks().token ?? DrawToken;
+token(ctx, text, position, color, selection, unit);
+```
+
 ### `Code` selection tween
 
 0.4.0: the `Code.oldSelection` field and the `Code.selectionProgress` signal

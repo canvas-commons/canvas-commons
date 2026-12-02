@@ -75,7 +75,10 @@ export interface LatexGlyphPair<T> {
  * How a Latex node shows its edits: `pair` matches the glyphs of a fragment to
  * those of its replacement, and the rest leave or arrive.
  */
-export interface LatexTransitions extends ContentTransitions<LatexChange> {
+export interface LatexTransitions extends ContentTransitions<
+  LatexChange,
+  void
+> {
   pair<T extends LatexGlyphId>(
     from: readonly T[],
     to: readonly T[],
@@ -239,17 +242,17 @@ interface GlyphStart {
   readonly rest: GlyphRest;
 }
 
-interface GlyphGhost extends EntryBase<LatexChange> {
+interface GlyphGhost extends EntryBase<LatexChange, void> {
   readonly kind: 'outgoing';
   readonly change: LatexChange;
   readonly rest: GlyphRest;
 }
 
 type GlyphEntry =
-  | IncomingEntry<LatexChange>
+  | IncomingEntry<LatexChange, void>
   | GlyphGhost
-  | MovedEntry<LatexChange>
-  | MorphEntry<string, LatexChange>;
+  | MovedEntry<LatexChange, void>
+  | MorphEntry<string, LatexChange, void>;
 
 function characterId({id}: SVGShapeData) {
   return id.includes('-') ? id.substring(id.lastIndexOf('-') + 1) : id;
@@ -532,6 +535,7 @@ export class Latex extends SVGNode {
         this.glyphMotion.entries(shape),
         {...restPose(Vector2.zero), opacity: rest().opacity},
         this.resolvedTransitions(),
+        () => undefined,
       );
     shape.position(() => rest().position.add(pose().position));
     shape.scale(() => rest().scale.mul(pose().scale));

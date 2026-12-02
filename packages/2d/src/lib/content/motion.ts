@@ -17,6 +17,17 @@ import {
   unitAt,
   unitStarts,
 } from './units';
+import {
+  EditTrips,
+  SourceSpan,
+  UnitRole,
+  UnitState,
+  UnitTrail,
+  UnitTrip,
+  lineStarts,
+  sourceSpan,
+  unitState,
+} from './unitState';
 
 /** How a unit is drawn, in the units of its content's layout. */
 export interface UnitPose {
@@ -30,22 +41,36 @@ export interface UnitPose {
 /**
  * Pure functions from a drawn pose and the progress of an edit to the next
  * pose. Each one must return the pose it gets at progress 0, plus `delta`
- * for `move`, so an edit starts where the content is drawn.
+ * for `move`, so an edit starts where the content is drawn. `unit` is what
+ * the same edit does to the unit.
  */
-export interface ContentTransitions<TChange> {
-  incoming(pose: UnitPose, progress: number, change: TChange): UnitPose;
-  outgoing(pose: UnitPose, progress: number, change: TChange): UnitPose;
-  move(pose: UnitPose, progress: number, delta: Vector2): UnitPose;
+export interface ContentTransitions<TChange, TUnit = UnitState> {
+  incoming(
+    pose: UnitPose,
+    progress: number,
+    change: TChange,
+    unit: TUnit,
+  ): UnitPose;
+  outgoing(
+    pose: UnitPose,
+    progress: number,
+    change: TChange,
+    unit: TUnit,
+  ): UnitPose;
+  move(pose: UnitPose, progress: number, delta: Vector2, unit: TUnit): UnitPose;
   /** How much of the snapshot a morphing unit still shows. */
-  morph(progress: number): number;
+  morph(progress: number, unit: TUnit): number;
 }
 
-export interface EntryBase<TChange> {
+export interface EntryBase<TChange, TUnit = UnitState> {
   readonly progress: SimpleSignal<number>;
-  readonly transitions: Partial<ContentTransitions<TChange>>;
+  readonly transitions: Partial<ContentTransitions<TChange, TUnit>>;
 }
 
-export interface IncomingEntry<TChange> extends EntryBase<TChange> {
+export interface IncomingEntry<TChange, TUnit = UnitState> extends EntryBase<
+  TChange,
+  TUnit
+> {
   readonly kind: 'incoming';
   readonly change: TChange;
 }
@@ -60,12 +85,19 @@ export interface OutgoingEntry<TSnapshot, TChange> extends EntryBase<TChange> {
   readonly relative: Vector2;
 }
 
-export interface MovedEntry<TChange> extends EntryBase<TChange> {
+export interface MovedEntry<TChange, TUnit = UnitState> extends EntryBase<
+  TChange,
+  TUnit
+> {
   readonly kind: 'moved';
   readonly delta: Vector2;
 }
 
-export interface MorphEntry<TSnapshot, TChange> extends EntryBase<TChange> {
+export interface MorphEntry<
+  TSnapshot,
+  TChange,
+  TUnit = UnitState,
+> extends EntryBase<TChange, TUnit> {
   readonly kind: 'morph';
   readonly from: TSnapshot;
 }
@@ -147,7 +179,7 @@ export function restPose(position: Vector2): UnitPose {
 }
 
 /** An entry that `entryPose` reads, whatever it keys. */
-export type PoseEntry<TChange> = EntryBase<TChange> &
+export type PoseEntry<TChange, TUnit = UnitState> = EntryBase<TChange, TUnit> &
   (
     | {readonly kind: 'incoming' | 'outgoing'; readonly change: TChange}
     | {readonly kind: 'moved'; readonly delta: Vector2}
@@ -155,10 +187,11 @@ export type PoseEntry<TChange> = EntryBase<TChange> &
   );
 
 /** Apply `entries` to `rest`, oldest first. */
-export function entryPose<TChange>(
-  entries: readonly PoseEntry<TChange>[],
+export function entryPose<TChange, TUnit>(
+  entries: readonly PoseEntry<TChange, TUnit>[],
   rest: UnitPose,
-  transitions: ContentTransitions<TChange>,
+  transitions: ContentTransitions<TChange, TUnit>,
+  unit: (entry: PoseEntry<TChange, TUnit>) => TUnit,
 ): UnitPose {
   let pose = rest;
   for (const entry of entries) {
@@ -168,6 +201,7 @@ export function entryPose<TChange>(
           pose,
           entry.progress(),
           entry.change,
+          unit(entry),
         );
         break;
       case 'outgoing':
@@ -175,6 +209,7 @@ export function entryPose<TChange>(
           pose,
           entry.progress(),
           entry.change,
+          unit(entry),
         );
         break;
       case 'moved':
@@ -182,12 +217,20 @@ export function entryPose<TChange>(
           pose,
           entry.progress(),
           entry.delta,
+          unit(entry),
         );
         break;
     }
   }
   return pose;
 }
+
+const EntryRoles: Record<PoseEntry<unknown>['kind'], UnitRole> = {
+  incoming: 'arriving',
+  outgoing: 'leaving',
+  moved: 'staying',
+  morph: 'staying',
+};
 
 /**
  * The motion of a content whose value always holds its target. Each edit adds
@@ -198,6 +241,8 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     UnitKey,
     ContentEntry<TSnapshot, TChange>
   >();
+  /** Where each edit in flight takes its units, oldest first. */
+  public readonly edits = createMotionStack<'edits', EditTrips>();
 
   public constructor(
     private readonly adapter: ContentAdapter<TPiece, TSnapshot, TChange>,
@@ -210,7 +255,45 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     rest: UnitPose,
     transitions: ContentTransitions<TChange>,
   ): UnitPose {
-    return entryPose(this.entries.entries(key), rest, transitions);
+    return entryPose(this.entries.entries(key), rest, transitions, entry =>
+      this.unitIn(key, entry),
+    );
+  }
+
+  /** The unit as the newest edit in flight that holds it sees it, now at `span`; `null` when no edit holds it. */
+  public unit(key: UnitKey, span: SourceSpan | null): UnitTrail | null {
+    const edits = this.edits.entries('edits');
+    for (let i = edits.length - 1; i >= 0; i--) {
+      const trip = edits[i].trips.get(key);
+      if (trip) {
+        return {
+          role: trip.role,
+          before: trip.before,
+          after: trip.role === 'leaving' ? null : (span ?? trip.after),
+          progress: edits[i].progress(),
+        };
+      }
+    }
+    return null;
+  }
+
+  /** The unit as the edit that owns `entry` sees it. */
+  private unitIn(key: UnitKey, entry: PoseEntry<TChange>): UnitState {
+    const progress = entry.progress();
+    const edit = this.edits
+      .entries('edits')
+      .find(edit => edit.progress === entry.progress);
+    const trip = edit?.trips.get(key);
+    return unitState(
+      trip
+        ? {progress, ...trip}
+        : {
+            progress,
+            role: EntryRoles[entry.kind],
+            before: null,
+            after: null,
+          },
+    );
   }
 
   /** The snapshots a unit blends from, newest first, with their weights. */
@@ -227,6 +310,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
           from: entry.from,
           weight: (entry.transitions.morph ?? transitions.morph)(
             entry.progress(),
+            this.unitIn(key, entry),
           ),
         });
       }
@@ -282,12 +366,16 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     const boxBefore = drawn(ContentBoxKey, oldLayout.size);
 
     const rekeyed = rekey(adapter, old, next, replacements);
+    const heirs = new Map<UnitKey, UnitKey>();
     const inherit = (key: UnitKey, heir: UnitKey | null) => {
-      const inherited = heir === null ? undefined : entries.get(heir);
+      if (heir === null) return;
+      heirs.set(key, heir);
+      const inherited = entries.get(heir);
       if (inherited) entries.set(key, inherited);
     };
     for (const [key, {heir}] of rekeyed.origins) inherit(key, heir);
     for (const {key, heir} of rekeyed.removed) inherit(key, heir);
+    this.inheritTrips(heirs);
     for (const key of ghostsBefore.keys()) {
       entries.set(
         key,
@@ -309,6 +397,9 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     }
 
     const newText = joinText(adapter, rekeyed.units);
+    const oldLines = lineStarts(oldText);
+    const newLines = lineStarts(newText);
+    const trips = new Map<UnitKey, UnitTrip>();
     const changes = replacements.map(({from, to, length}, i) =>
       adapter.change(
         oldText.slice(from, to),
@@ -323,6 +414,11 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     for (const part of rekeyed.removed) {
       const {from} = replacements[part.replacement];
       ghostsBefore.set(part.key, drawnCaret(part.from));
+      trips.set(part.key, {
+        role: 'leaving',
+        before: sourceSpan(oldLines, part.from, part.to),
+        after: null,
+      });
       entries.push(part.key, {
         ...motion,
         kind: 'outgoing',
@@ -347,6 +443,23 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       const origin = rekeyed.origins.get(key);
       const rest = layout.position(key);
       const before = befores[i];
+      if (origin) {
+        const after = sourceSpan(newLines, offset, offset + length);
+        trips.set(
+          key,
+          origin.inserted === null
+            ? {
+                role: 'staying',
+                before: sourceSpan(
+                  oldLines,
+                  origin.offset,
+                  origin.offset + length,
+                ),
+                after,
+              }
+            : {role: 'arriving', before: null, after},
+        );
+      }
       if (origin && rest && before) {
         move(key, before, rest);
         if (origin.inserted !== null) {
@@ -361,6 +474,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       }
       offset += length;
     });
+    this.edits.push('edits', {progress: motion.progress, trips});
     for (const [key, before] of ghostsBefore) {
       const ghost = this.outgoing(key);
       if (ghost) {
@@ -450,6 +564,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       yield* progress(1, duration, timing);
     } finally {
       this.entries.release(progress);
+      this.edits.release(progress);
       const units = read();
       const settled = this.settle(units);
       if (settled !== units) write(settled);
@@ -463,6 +578,7 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
     for (const key of this.entries.keys()) {
       this.entries.delete(key);
     }
+    this.edits.delete('edits');
     return this.settle(units);
   }
 
@@ -484,6 +600,23 @@ export class ContentMotion<TPiece, TSnapshot, TChange> {
       }
     }
     return settled.length === units.length ? units : settled;
+  }
+
+  /** Give each unit an edit split the trips of the unit it came from. */
+  private inheritTrips(heirs: ReadonlyMap<UnitKey, UnitKey>) {
+    const edits = this.edits.entries('edits');
+    if (heirs.size === 0 || edits.length === 0) return;
+    this.edits.set(
+      'edits',
+      edits.map(edit => {
+        const trips = new Map(edit.trips);
+        for (const [key, heir] of heirs) {
+          const trip = edit.trips.get(heir);
+          if (trip) trips.set(key, trip);
+        }
+        return {...edit, trips};
+      }),
+    );
   }
 
   private outgoing(key: UnitKey): OutgoingEntry<TSnapshot, TChange> | null {

@@ -1,13 +1,14 @@
 import {Vector2, clampRemap} from '@canvas-commons/core';
 import {ContentTransitions} from './motion';
+import type {UnitState} from './unitState';
 
 const THIRD = 1 / 3;
 
 /**
  * Old units shrink away, the rest moves, then new units are typed in from the
- * left. Each takes a third of the edit. Works for every change type.
+ * left. Each takes a third of the edit. For Code and Txt, which draw `reveal`.
  */
-export const TypedTransitions: ContentTransitions<unknown> = {
+export const TypedTransitions: ContentTransitions<unknown, UnitState> = {
   outgoing: (pose, progress) => ({
     ...pose,
     scale: pose.scale * clampRemap(0, THIRD, 1, 0, progress),

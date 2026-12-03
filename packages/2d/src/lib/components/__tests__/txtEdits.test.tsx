@@ -2,6 +2,7 @@ import {all, cancel, waitFor} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
 import {insert, remove, replace} from '../../code/CodeFragment';
 import {TypedTransitions} from '../../content/transitions';
+import {Rect} from '../Rect';
 import {Txt} from '../Txt';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
@@ -131,6 +132,64 @@ describe('Txt edits', () => {
       expect(
         glyphs(txt).filter(glyph => glyph.endsWith('rgb(255 0 0)')),
       ).toEqual(expect.arrayContaining([expect.stringMatching(/^g@/)]));
+    }),
+  );
+
+  it(
+    'wraps a padded text at the width inside its padding',
+    generatorTest(function* () {
+      const padded = atRest(Source, () => paragraph().width(200).padding(20));
+      const plain = atRest(Source, () => paragraph().width(160));
+      expect(lineTexts(padded)).toEqual(lineTexts(plain));
+      yield;
+    }),
+  );
+
+  for (const props of [
+    {textDirection: 'rtl'},
+    {textAlign: 'center'},
+  ] as const) {
+    it(
+      `starts an edit where shrink-wrapped ${Object.values(props)[0]} text is drawn`,
+      generatorTest(function* () {
+        const txt = new Txt({
+          textWrap: true,
+          fill: 'white',
+          text: Source,
+          ...props,
+        });
+        add(new Rect({layout: true, width: 200, padding: 20, children: [txt]}));
+        const before = glyphs(txt);
+        yield txt.text.remove([0, 4], 1);
+        expect(glyphs(txt)).toEqual(before);
+      }),
+    );
+  }
+
+  it(
+    'keeps the lines and an inline node in place while the box grows',
+    generatorTest(function* () {
+      const icon = new Rect({width: 12, height: 12});
+      const txt = new Txt({
+        textWrap: true,
+        fill: 'white',
+        children: ['The quick brown', icon, ' fox jumps over the lazy dog.'],
+      });
+      const card = new Rect({layout: true, width: 170, children: [txt]});
+      add(card);
+      const fromBrown = () => {
+        const n = glyphs(txt).find(glyph => glyph.startsWith('n@')) ?? '';
+        const [x, y] = n.slice(2).split(':')[0].split(',').map(Number);
+        return icon.absolutePosition().sub([x, y]);
+      };
+      const before = glyphs(txt);
+      const slot = fromBrown();
+      yield card.width(400, 1);
+      expect(glyphs(txt)).toEqual(before);
+      for (let i = 0; i < 10; i++) {
+        yield* waitFor(0.1);
+        expect(fromBrown().sub(slot).magnitude).toBeLessThan(0.01);
+      }
     }),
   );
 

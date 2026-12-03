@@ -574,7 +574,7 @@ export class Txt extends Shape {
 
   /** @internal Where the units of this root's text are drawn. */
   public layoutText(units: readonly ContentUnit<TxtPiece>[]): TxtLayout {
-    const origin = this.size().scale(-0.5);
+    const origin = this.blockOrigin();
     if (units === this.text.context.units()) {
       return this.placedTextLayout().at(origin);
     }
@@ -591,7 +591,7 @@ export class Txt extends Shape {
       paragraph,
       this.placeWith(paragraph, {
         ...this.placeRequest(),
-        maxWidth: this.wrapWidth(true),
+        maxWidth: this.effectiveMaxWidth(),
       }),
       origin,
     );
@@ -618,7 +618,7 @@ export class Txt extends Shape {
       paragraph &&
       this.placeWith(paragraph, {
         ...this.naturalRequest(),
-        maxWidth: this.wrapWidth(true),
+        maxWidth: this.effectiveMaxWidth(),
       });
     return new TxtLayout(
       units,
@@ -1386,8 +1386,6 @@ export class Txt extends Shape {
   private lastMeasureKey: unknown[] | null = null;
   /** The widths the latest yoga measurements returned, newest first, with the width each wrapped at. */
   private readonly measuredWidths: {width: number; maxWidth: number}[] = [];
-  /** Width the last yoga measurement wrapped at. */
-  private measuredMaxWidth = Number.POSITIVE_INFINITY;
   /** Exclusion key the last yoga measurement read, until it is settled. */
   private measuredExclusionKey: unknown[] | null = null;
   private measureFuncReady = false;
@@ -1467,13 +1465,13 @@ export class Txt extends Shape {
     return this.fitSizeWithText(box.x, box.y, textOf);
   }
 
-  /** The box {@link autoSize} fits the text to, or `null` when it does not. */
+  /** The box inside the padding {@link autoSize} fits the text to, or `null` when it does not. */
   private fitBox(): Vector2 | null {
     if (this.parentTxt() || this.pathProfile() || !this.autoSize()) return null;
     const width = this.width.context.getter();
     const height = this.height.context.getter();
     if (typeof width !== 'number' || typeof height !== 'number') return null;
-    return new Vector2(width, height);
+    return new Vector2(width, height).sub(this.paddingTotal());
   }
 
   /** How much every font size of the tree is scaled by {@link autoSize}. */
@@ -1990,7 +1988,8 @@ export class Txt extends Shape {
     exclusions: readonly TextExclusion[],
     size: Vector2,
   ): TextShapeExclusion[] {
-    const half = size.scale(0.5);
+    const {top, right, bottom, left} = this.padding();
+    const half = size.sub(new Vector2(left - right, top - bottom)).scale(0.5);
     const toBlock = (point: Vector2) => point.add(half);
     const resolved: TextShapeExclusion[] = [];
 
@@ -2245,7 +2244,7 @@ export class Txt extends Shape {
 
   /** A request for the placement against the node's own box. */
   private placeRequest(): PlaceRequest {
-    const {x: blockWidth, y: blockHeight} = this.size();
+    const {x: blockWidth, y: blockHeight} = this.blockSize();
     return {
       maxWidth: this.effectiveMaxWidth(),
       textWrap: this.textWrap() !== false,
@@ -2560,14 +2559,19 @@ export class Txt extends Shape {
     return box ? {x: desired.x ?? box.x, y: desired.y ?? box.y} : desired;
   }
 
-  /** The width the text wraps at, drawn in a layout transition. */
+  /** The width the text wraps at in the box drawn now, a layout transition included. */
   @computed()
   protected effectiveMaxWidth(): number {
-    return this.wrapWidth(this.text.context.motion.entries.has(ContentBoxKey));
+    return this.wrapWidthOf(this.drawnWidth());
   }
 
-  /** {@link effectiveMaxWidth} at rest, or while an edit moves the box. */
-  private wrapWidth(boxMoves: boolean): number {
+  /** The width yoga measures the text at, inside the padding. */
+  private layoutWrapWidth(): number {
+    return this.wrapWidthOf(this.layoutSize().x);
+  }
+
+  /** The width the text wraps at in a box `boxWidth` wide. */
+  private wrapWidthOf(boxWidth: number): number {
     if (this.pathProfile() || this.textWrap() === false) {
       return Number.POSITIVE_INFINITY;
     }
@@ -2576,18 +2580,34 @@ export class Txt extends Shape {
     if (this.forcedBreaksOnly() && this.exclusions().length === 0) {
       return Number.POSITIVE_INFINITY;
     }
-    const drawn = this.computedSize().x;
-    const transition = drawn - this.layoutSize().x;
-    const width = this.width.context.getter();
-    if (typeof width === 'number') return width + transition;
-    // A box that an edit moves is not the width the text wraps at.
-    if (boxMoves) return this.measuredMaxWidth + transition;
-    if (!Number.isFinite(drawn)) return Number.POSITIVE_INFINITY;
+    const width = boxWidth - this.paddingTotal().x;
     // A box that shrinks to its text is narrower than the width it wrapped at.
     const measured = this.measuredWidths.find(
-      one => Math.abs(one.width - drawn) < 0.5 && one.maxWidth >= drawn,
+      one => Math.abs(one.width - width) < 0.5 && one.maxWidth >= width,
     );
-    return measured?.maxWidth ?? drawn;
+    return measured?.maxWidth ?? width;
+  }
+
+  /** The width of the box drawn now, a layout transition included. */
+  private drawnWidth(): number {
+    return super.computedSize().x;
+  }
+
+  /** The padding of each axis, which only a root lays its text inside. */
+  private paddingTotal(): Vector2 {
+    const {top, right, bottom, left} = this.padding();
+    return new Vector2(left + right, top + bottom);
+  }
+
+  /** The top left of the box the text is laid out in, in this node's space. */
+  private blockOrigin(): Vector2 {
+    const {top, left} = this.padding();
+    return this.size().scale(-0.5).add(new Vector2(left, top));
+  }
+
+  /** The size of the box the text is laid out in. */
+  private blockSize(): Vector2 {
+    return this.size().sub(this.paddingTotal());
   }
 
   @computed()
@@ -2612,7 +2632,6 @@ export class Txt extends Shape {
       this.textWrap() === false ? Number.POSITIVE_INFINITY : maxWidth;
     const placed = this.placeNaturally(effectiveMax, this.textWrap() !== false);
     this.measuredExclusionKey = this.exclusionKey();
-    this.measuredMaxWidth = effectiveMax;
     if (!placed) return {width: 0, height: 0};
     const box = this.textBox(new Vector2(placed.width, placed.height));
     const measured = widthMode === MeasureMode.Exactly ? width : box.x;
@@ -2731,14 +2750,11 @@ export class Txt extends Shape {
     const object = paragraph.content.objects.find(one => one.owner === child);
     if (!object) return Vector2.zero;
 
-    const {x: width, y: height} = root.size();
+    const origin = root.blockOrigin();
     for (const line of root.positionedLines()) {
       for (const piece of line.pieces) {
         if (piece.sourceStart !== object.at) continue;
-        return new Vector2(
-          width / -2 + piece.center,
-          height / -2 + line.middle,
-        );
+        return origin.add(new Vector2(piece.center, line.middle));
       }
     }
     return Vector2.zero;
@@ -2828,8 +2844,7 @@ export class Txt extends Shape {
     }
     const paints = this.runPaints();
 
-    const {width, height} = this.size();
-    const origin = new Vector2(width / -2, height / -2);
+    const origin = this.blockOrigin();
     const poses = moving && this.movingPoses(moving, origin);
 
     context.save();
@@ -3326,7 +3341,7 @@ export class Txt extends Shape {
     const paragraph = root.paragraph();
     const extent = this.ownedExtent();
     if (!paragraph || !extent) return Txt.emptyLayout;
-    const corner = extent.position.add(root.size().scale(0.5));
+    const corner = extent.position.sub(root.blockOrigin());
     return {
       lines: this.ownedLines().map(line => ({
         fragments: this.fragmentsOf(paragraph, line).map(fragment => ({
@@ -3364,7 +3379,7 @@ export class Txt extends Shape {
     return this.extentsOf(
       this.paragraph(),
       this.placement(),
-      this.size().scale(-0.5),
+      this.blockOrigin(),
     );
   }
 
@@ -3494,7 +3509,7 @@ export class Txt extends Shape {
     if (!paragraph) return [];
 
     const {text, ownerSpans} = paragraph.content;
-    const origin = root.size().scale(0.5);
+    const origin = root.blockOrigin().scale(-1);
     const result: PlacedUnit[] = [];
 
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {

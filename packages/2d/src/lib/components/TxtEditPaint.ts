@@ -27,6 +27,7 @@ import {sameKey} from '../utils/sameKey';
 import {TxtGhost, TxtPiece, TxtPieces} from './txtContent';
 import {
   DrawnText,
+  TextCache,
   TextCacheLimit,
   TxtFrameLayouts,
   TxtHost,
@@ -475,9 +476,11 @@ export class TxtEditPaint {
       }
       offset += length;
     }
+    const sourceStarts = new Map<readonly ContentUnit<TxtPiece>[], number[]>();
     for (const [key, {snapshot}] of motion.ghosts()) {
       const {units, from, to} = snapshot;
-      const starts = unitStarts(TxtPieces, units);
+      const starts = sourceStarts.get(units) ?? unitStarts(TxtPieces, units);
+      sourceStarts.set(units, starts);
       const index = unitAt(starts, from);
       const text = units[index].piece.text.slice(
         from - starts[index],
@@ -587,8 +590,46 @@ export class TxtEditPaint {
     typed: TypedText,
     paragraph: OwnedParagraph,
     maxWidth: number,
-  ): ParagraphCursor[] {
+  ): readonly ParagraphCursor[] {
     if (!typed.started) return [];
+    const cache = this.lineEnds();
+    const found = cache
+      .get(typed.units)
+      ?.find(
+        one =>
+          one.maxWidth === maxWidth &&
+          one.target === typed.target &&
+          one.scale === typed.scale,
+      );
+    if (found) return found.ends;
+    const ends = this.lineEndsAt(typed, paragraph, maxWidth);
+    cache.set(typed.units, [
+      ...(cache.get(typed.units) ?? []).slice(-1),
+      {maxWidth, target: typed.target, scale: typed.scale, ends},
+    ]);
+    return ends;
+  }
+
+  /** The line ends a typed text keeps, by its units, at the widths a frame reads. */
+  @computed()
+  private lineEnds(): TextCache<
+    {
+      maxWidth: number;
+      target: readonly ContentUnit<TxtPiece>[];
+      scale: number;
+      ends: readonly ParagraphCursor[];
+    }[]
+  > {
+    this.host.paragraph();
+    return new RecentCache(TextCacheLimit);
+  }
+
+  /** {@link typedLineEnds}, measured. */
+  private lineEndsAt(
+    typed: TypedText,
+    paragraph: OwnedParagraph,
+    maxWidth: number,
+  ): ParagraphCursor[] {
     const kept = this.frame.paragraphOf(typed.target, typed.scale);
     if (!kept) return [];
     const ends: ParagraphCursor[] = [];

@@ -1,5 +1,6 @@
 import {
   BBox,
+  clamp,
   Color,
   createMotionStack,
   createSignal,
@@ -230,6 +231,17 @@ function embeddedPose(
     pose = embeds[i].region.motion.pose(embeds[i].key, pose, transitions);
   }
   return pose;
+}
+
+/** The part of a run of `length` characters at `from` that the reveal of a unit of `total` characters shows. */
+function runReveal(
+  [start, end]: readonly [number, number],
+  from: number,
+  length: number,
+  total: number,
+): [number, number] {
+  const share = (at: number) => clamp(0, 1, (at * total - from) / length);
+  return [share(start), share(end)];
 }
 
 /** Where the boundary at a fractional character `at` of `text` stands. */
@@ -850,7 +862,8 @@ export class Code extends Shape {
     const grid = new Vector2(font.monoWidth, font.lineHeight);
 
     const info = (
-      run: {text: string; offset: Vector2},
+      run: {text: string; offset: Vector2; from: number},
+      total: number,
       pose: UnitPose,
       fill: string,
       time: number,
@@ -868,7 +881,7 @@ export class Code extends Shape {
       time,
       alpha: pose.opacity,
       scale: pose.scale,
-      reveal: pose.reveal,
+      reveal: runReveal(pose.reveal, run.from, run.text.length, total),
       unit,
     });
 
@@ -925,6 +938,7 @@ export class Code extends Shape {
         fragments.push(
           info(
             run,
+            unit.text.length,
             pose,
             fill,
             selectionTime(run.selected),
@@ -957,6 +971,7 @@ export class Code extends Shape {
           ghosts.push(
             info(
               run,
+              ghost.snapshot.text.length,
               pose,
               run.color ?? fallback,
               time,

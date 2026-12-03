@@ -416,4 +416,33 @@ ${remove('const gamma = 3;')}`;
       expect(wiped).toBeGreaterThan(0);
     }),
   );
+
+  it(
+    'wipes a token split by a selection in one sweep',
+    generatorTest(function* () {
+      const code = new Code({
+        code: 'const alpha = 1;',
+        highlighter: null,
+        selection: word(0, 6, 2),
+        transitions: WipeTransitions,
+      });
+      add(code);
+      yield code.code.replace(word(0, 6, 5), 'omega', 1);
+      yield* waitFor(timeAt(0.5));
+      for (let progress = 0.55; progress < 1; progress += 0.05) {
+        yield* waitFor(timeAt(progress) - timeAt(progress - 0.05));
+        const {calls, context} = recordingTextContext();
+        code.render(context);
+        const keyword = calls.find(call => call.text === 'const ');
+        expect(keyword).toBeDefined();
+        const start = (keyword?.penX ?? 0) + 6 * CHAR_WIDTH;
+        const shown = calls
+          .filter(call => call.penX >= start && 'omega'.includes(call.text))
+          .sort((a, b) => a.penX - b.penX)
+          .map(call => call.text)
+          .join('');
+        expect('omega'.startsWith(shown)).toBe(true);
+      }
+    }),
+  );
 });

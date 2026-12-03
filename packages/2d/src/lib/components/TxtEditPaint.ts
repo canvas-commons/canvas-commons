@@ -406,6 +406,7 @@ export class TxtEditPaint {
         placed,
         ranges.flatMap(({start, end}) => [start, end]),
       );
+      const ownerPaint = this.ownerPaints(paragraph);
       for (const {key, rest, start, end} of ranges) {
         const pose = motion.pose(key, restPose(rest), transitions);
         if (pose.opacity <= 0) continue;
@@ -416,7 +417,7 @@ export class TxtEditPaint {
             TxtEditPaint.strokeOf(
               paint,
               layout,
-              this.ownerPaint(paragraph, paint.owner),
+              ownerPaint(paint.owner),
               {rest, pose},
               {from: start, to: end},
             ),
@@ -425,6 +426,14 @@ export class TxtEditPaint {
       }
     }
     return strokes;
+  }
+
+  /** Whether an edit does more to a unit than move it, which the still layout of a typed text leaves in place. */
+  private changes(key: UnitKey): boolean {
+    return this.host
+      .motion()
+      .entries.entries(key)
+      .some(entry => entry.kind !== 'moved');
   }
 
   /** The text the edits in flight type now, or `null` unless every one of them types. */
@@ -461,7 +470,7 @@ export class TxtEditPaint {
     for (const unit of current) {
       const {key, piece} = unit;
       const {length} = piece.text;
-      const {first, last, opacity} = motion.entries.has(key)
+      const {first, last, opacity} = this.changes(key)
         ? shown(key, piece.text)
         : {first: 0, last: length, opacity: 1};
       if (opacity > 0) visible.push(unit);
@@ -703,26 +712,20 @@ export class TxtEditPaint {
       const rest = layout.caret(offset);
       offset += piece.text.length;
       ends.push(layout.paragraphOffset(offset));
-      const pose = motion.pose(
-        typed.keys[i],
-        restPose(rest),
-        transitions,
-        () => StillLayout,
-      );
-      return {rest, pose: {...pose, reveal: restPose(rest).reveal}};
+      const key = typed.keys[i];
+      const rested = restPose(rest);
+      if (!this.changes(key)) return {rest, pose: rested};
+      const pose = motion.pose(key, rested, transitions, () => StillLayout);
+      return {rest, pose: {...pose, reveal: rested.reveal}};
     });
+    const ownerPaint = this.ownerPaints(paragraph);
     const strokes: TextStroke[] = [];
     for (const paint of this.cutPlan(paragraph, placed, ends)) {
       const at = callStart(paint.call);
       const posed = poses[ends.findIndex(end => end > at)] ?? null;
       if (posed && posed.pose.opacity <= 0) continue;
       strokes.push(
-        TxtEditPaint.strokeOf(
-          paint,
-          layout,
-          this.ownerPaint(paragraph, paint.owner),
-          posed,
-        ),
+        TxtEditPaint.strokeOf(paint, layout, ownerPaint(paint.owner), posed),
       );
     }
     return strokes;
@@ -741,7 +744,17 @@ export class TxtEditPaint {
     return plan;
   }
 
-  private ownerPaint(paragraph: OwnedParagraph, owner: number): RunPaint {
-    return this.host.runPaintOf(paragraph.content.ownerSpans[owner].paint.node);
+  /** The paint of an owner of `paragraph`, read once per owner. */
+  private ownerPaints(paragraph: OwnedParagraph): (owner: number) => RunPaint {
+    const paints = new Map<number, RunPaint>();
+    return owner => {
+      const known = paints.get(owner);
+      if (known) return known;
+      const paint = this.host.runPaintOf(
+        paragraph.content.ownerSpans[owner].paint.node,
+      );
+      paints.set(owner, paint);
+      return paint;
+    };
   }
 }

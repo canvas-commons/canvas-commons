@@ -9,12 +9,6 @@ export function textLeavesOf(txt: Txt) {
   return txt['textLeaves']();
 }
 
-/** The text the typed edits in flight draw now, or `null` when none types. */
-export function typedTextOf(txt: Txt): string | null {
-  const typed = txt['typedText']();
-  return typed && typed.units.map(unit => unit.piece.text).join('');
-}
-
 /** The prepared paragraph of the current state. */
 export function paragraphOf(txt: Txt) {
   return txt['paragraph']();

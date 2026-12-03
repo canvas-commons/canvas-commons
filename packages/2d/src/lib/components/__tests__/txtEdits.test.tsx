@@ -136,6 +136,22 @@ describe('Txt edits', () => {
   );
 
   it(
+    'keeps the height a user sets through a width transition',
+    generatorTest(function* () {
+      const height = atRest(Source, () => paragraph().width(300)).size().y;
+      const txt = paragraph().width(120).height(height);
+      add(txt);
+      yield txt.width(300, 1);
+      const heights: number[] = [];
+      for (let i = 0; i < 4; i++) {
+        yield* waitFor(0.2);
+        heights.push(txt.size().y);
+      }
+      expect(heights).toEqual(heights.map(() => height));
+    }),
+  );
+
+  it(
     'wraps a padded text at the width inside its padding',
     generatorTest(function* () {
       const padded = atRest(Source, () => paragraph().width(200).padding(20));

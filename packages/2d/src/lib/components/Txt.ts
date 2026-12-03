@@ -3283,9 +3283,43 @@ export class Txt extends Shape {
 
   @computed()
   protected override computedSize(): Vector2 {
-    if (!this.parentTxt()) return super.computedSize();
+    if (!this.parentTxt()) return this.rootSize();
     this.warnIgnoredSizing();
     return this.ownedExtent()?.size ?? Vector2.zero;
+  }
+
+  /** The box drawn now: in a layout transition, as tall as the text it wraps at the drawn width, unless the height is set. */
+  private rootSize(): Vector2 {
+    const drawn = super.computedSize();
+    const flex = this.layoutSize();
+    if (
+      drawn.x === flex.x ||
+      this.pathProfile() ||
+      this.desiredSize().y !== null
+    ) {
+      return drawn;
+    }
+    const wrap = this.textWrap() !== false;
+    const atFlex = this.placeNaturally(this.layoutWrapWidth(), wrap);
+    const atDrawn = this.placeNaturally(this.effectiveMaxWidth(), wrap);
+    if (!atFlex || !atDrawn) return drawn;
+    const padding = this.paddingTotal().y;
+    const height = (placed: PlacedParagraph) =>
+      this.textBox(new Vector2(placed.width, placed.height)).y + padding;
+    // A height that flex does not take from the text keeps its transition.
+    if (Math.abs(height(atFlex) - flex.y) > 0.5) return drawn;
+    return new Vector2(drawn.x, height(atDrawn));
+  }
+
+  /** The position drawn now, which keeps the top of the box {@link rootSize} gives where the layout transition draws it. */
+  @computed()
+  public override computedPosition(): Vector2 {
+    const position = super.computedPosition();
+    if (this.parentTxt()) return position;
+    const grown = this.computedSize().y - super.computedSize().y;
+    if (grown === 0) return position;
+    const shift = new Vector2(0, (grown / 2) * (1 + this.anchor.y()));
+    return position.add(shift.transform(this.scalingRotationMatrix()));
   }
 
   /** Warn once when a sizing prop is set on this nested node. */

@@ -1,3 +1,6 @@
+import type {Move} from './moves';
+import {replacementStarts} from './moves';
+
 export type UnitKey = number;
 
 /** The key whose motion entries change the size of the whole content. */
@@ -39,6 +42,8 @@ export interface UnitOrigin {
   readonly heir: UnitKey | null;
   /** The replacement that inserted the unit. */
   readonly inserted: number | null;
+  /** Whether a move took the unit out of order. */
+  readonly moved: boolean;
 }
 
 /** An old part that a replacement removed, in old offsets. */
@@ -152,19 +157,62 @@ interface Cut {
   readonly replacementEdge: boolean;
 }
 
-/** Key the `next` pieces from the `old` units. */
+/** Throw unless each move takes text from one removed range to equal text in one inserted range, without overlaps. */
+function checkMoves(
+  replacements: readonly Replacement[],
+  starts: readonly number[],
+  moves: readonly Move[],
+  oldText: string,
+  newText: string,
+) {
+  const inside = (from: number, to: number, start: number, end: number) =>
+    start <= from && to <= end;
+  const byOld = [...moves].sort((a, b) => a.from - b.from);
+  const byNew = [...moves].sort((a, b) => a.at - b.at);
+  moves.forEach(({from, to, at}) => {
+    const length = to - from;
+    if (
+      length <= 0 ||
+      !replacements.some(r => inside(from, to, r.from, r.to)) ||
+      !replacements.some((r, i) =>
+        inside(at, at + length, starts[i], starts[i] + r.length),
+      ) ||
+      oldText.slice(from, to) !== newText.slice(at, at + length)
+    ) {
+      throw new Error(
+        `The move of [${from}, ${to}) to ${at} must take removed text to equal inserted text.`,
+      );
+    }
+  });
+  for (let i = 1; i < moves.length; i++) {
+    const length = byNew[i - 1].to - byNew[i - 1].from;
+    if (
+      byOld[i].from < byOld[i - 1].to ||
+      byNew[i].at < byNew[i - 1].at + length
+    ) {
+      throw new Error('Moves must not overlap.');
+    }
+  }
+}
+
+/** Key the `next` pieces from the `old` units; `moves` keep the keys of the text they carry. */
 export function rekey<TPiece>(
   pieces: ContentPieces<TPiece>,
   old: readonly ContentUnit<TPiece>[],
   next: readonly TPiece[],
   replacements: readonly Replacement[],
+  moves: readonly Move[] = [],
 ): Rekeyed<TPiece> {
   const oldStarts = unitStarts(pieces, old);
-  const starts: number[] = [];
-  let shift = 0;
-  for (const {from, to, length} of replacements) {
-    starts.push(from + shift);
-    shift += length - (to - from);
+  const starts = replacementStarts(replacements);
+  if (moves.length > 0) {
+    checkMoves(
+      replacements,
+      starts,
+      moves,
+      joinText(pieces, old),
+      next.map(piece => pieces.text(piece)).join(''),
+    );
   }
 
   const mapOffset = (offset: number) => {
@@ -189,6 +237,41 @@ export function rekey<TPiece>(
     replacements.findIndex(
       ({length}, i) => starts[i] <= offset && offset < starts[i] + length,
     );
+  const moveTo = (offset: number) =>
+    moves.find(({from, to, at}) => at <= offset && offset < at + to - from);
+
+  const parts: RemovedPart[] = [];
+  replacements.forEach(({from, to}, replacement) => {
+    for (let i = unitAt(oldStarts, from); i < old.length; i++) {
+      const start = oldStarts[i];
+      const end = oldStarts[i + 1];
+      if (start >= to) break;
+      const edges = [
+        Math.max(start, from),
+        ...moves
+          .flatMap(move => [move.from, move.to])
+          .filter(
+            edge => edge > Math.max(start, from) && edge < Math.min(end, to),
+          ),
+        Math.min(end, to),
+      ].sort((a, b) => a - b);
+      for (let edge = 1; edge < edges.length; edge++) {
+        const partFrom = edges[edge - 1];
+        const partTo = edges[edge];
+        if (partFrom >= partTo) continue;
+        const whole = partFrom === start && partTo === end;
+        parts.push({
+          key: whole ? old[i].key : createUnitKey(),
+          heir: whole ? null : old[i].key,
+          from: partFrom,
+          to: partTo,
+          replacement,
+        });
+      }
+    }
+  });
+  const carrierOf = (part: RemovedPart) =>
+    moves.find(({from, to}) => from <= part.from && part.to <= to);
 
   const cuts: Cut[] = [];
   replacements.forEach(({length}, i) => {
@@ -198,12 +281,40 @@ export function rekey<TPiece>(
   for (let i = 1; i < oldStarts.length - 1; i++) {
     cuts.push({at: mapOffset(oldStarts[i]), replacementEdge: false});
   }
+  for (const part of parts) {
+    const move = carrierOf(part);
+    if (move) {
+      cuts.push({at: move.at + part.from - move.from, replacementEdge: true});
+      cuts.push({at: move.at + part.to - move.from, replacementEdge: true});
+    }
+  }
   cuts.sort((a, b) => a.at - b.at);
 
   const units: ContentUnit<TPiece>[] = [];
   const origins = new Map<UnitKey, UnitOrigin>();
   const reused = new Set<UnitKey>();
   const emit = (piece: TPiece, offset: number) => {
+    const length = pieces.text(piece).length;
+    const move = moveTo(offset);
+    if (move) {
+      const from = move.from + offset - move.at;
+      const part = parts.find(one => one.from <= from && from < one.to);
+      const exact =
+        part &&
+        part.from === from &&
+        part.to === from + length &&
+        !reused.has(part.key);
+      const key = exact ? part.key : createUnitKey();
+      if (exact) reused.add(part.key);
+      units.push({key, piece});
+      origins.set(key, {
+        offset: from,
+        heir: exact ? part.heir : (part?.heir ?? part?.key ?? null),
+        inserted: null,
+        moved: true,
+      });
+      return;
+    }
     const inserted = replacementAt(offset);
     if (inserted !== -1) {
       const key = createUnitKey();
@@ -212,13 +323,14 @@ export function rekey<TPiece>(
         offset: replacements[inserted].from,
         heir: null,
         inserted,
+        moved: false,
       });
       return;
     }
     const from = toOld(offset);
     const index = unitAt(oldStarts, from);
     const source = old[index];
-    const to = from + pieces.text(piece).length;
+    const to = from + length;
     if (
       source &&
       !reused.has(source.key) &&
@@ -227,12 +339,22 @@ export function rekey<TPiece>(
     ) {
       reused.add(source.key);
       units.push({key: source.key, piece});
-      origins.set(source.key, {offset: from, heir: null, inserted: null});
+      origins.set(source.key, {
+        offset: from,
+        heir: null,
+        inserted: null,
+        moved: false,
+      });
       return;
     }
     const key = createUnitKey();
     units.push({key, piece});
-    origins.set(key, {offset: from, heir: source?.key ?? null, inserted: null});
+    origins.set(key, {
+      offset: from,
+      heir: source?.key ?? null,
+      inserted: null,
+      moved: false,
+    });
   };
 
   let offset = 0;
@@ -266,25 +388,11 @@ export function rekey<TPiece>(
     offset = end;
   }
 
-  const removed: RemovedPart[] = [];
-  replacements.forEach(({from, to}, replacement) => {
-    for (let i = unitAt(oldStarts, from); i < old.length; i++) {
-      const start = oldStarts[i];
-      const end = oldStarts[i + 1];
-      if (start >= to) break;
-      const partFrom = Math.max(start, from);
-      const partTo = Math.min(end, to);
-      if (partFrom >= partTo) continue;
-      const whole = partFrom === start && partTo === end;
-      removed.push({
-        key: whole ? old[i].key : createUnitKey(),
-        heir: whole ? null : old[i].key,
-        from: partFrom,
-        to: partTo,
-        replacement,
-      });
-    }
-  });
-
-  return {units, origins, removed, starts, mapOffset};
+  return {
+    units,
+    origins,
+    removed: parts.filter(part => !carrierOf(part)),
+    starts,
+    mapOffset,
+  };
 }

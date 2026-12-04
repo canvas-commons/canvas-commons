@@ -13,15 +13,19 @@ import {
   isReactive,
   unwrap,
 } from '@canvas-commons/core';
-import {Code} from '../components';
 import {
   ContentAdapter,
   ContentChange,
+  ContentEdit,
   ContentMotion,
   ContentUnit,
+  DefaultEditDiffer,
+  EditDiffer,
+  EditOptions,
   Survivor,
   UnitKey,
   editCall,
+  joinText,
 } from '../content';
 import {addInitializer, getPropertyMetaOrCreate} from '../decorators';
 import {
@@ -29,9 +33,9 @@ import {
   CodePiece,
   CodePieces,
   codePieces,
+  codeRange,
   codeUnits,
   codeValue,
-  pairCode,
   pieceText,
   replaceRange,
   spliceUnits,
@@ -60,13 +64,14 @@ import {CodeTransitions, DefaultCodeTransitions} from './codeTransitions';
 
 type EditTransitions = Partial<CodeTransitions>;
 
+/** The transitions and the differ of one `Code` edit. */
+export type CodeEditOptions = EditOptions<CodeTransitions>;
+
+type CodeEdit = ContentEdit<CodeRange>;
+
 interface CodeModifier<TOwner> {
   (code: CodeTag): TOwner;
-  (
-    code: CodeTag,
-    duration: number,
-    transitions?: EditTransitions,
-  ): ThreadGenerator;
+  (code: CodeTag, duration: number, transitions?: EditTransitions): CodeEdit;
   (duration?: number, transitions?: EditTransitions): TagGenerator;
 }
 
@@ -77,7 +82,7 @@ interface CodeInsert<TOwner> {
     code: CodeTag,
     duration: number,
     transitions?: EditTransitions,
-  ): ThreadGenerator;
+  ): CodeEdit;
   (
     point: CodePoint,
     duration?: number,
@@ -87,11 +92,7 @@ interface CodeInsert<TOwner> {
 
 interface CodeRemove<TOwner> {
   (range: CodeRange): TOwner;
-  (
-    range: CodeRange,
-    duration: number,
-    transitions?: EditTransitions,
-  ): ThreadGenerator;
+  (range: CodeRange, duration: number, transitions?: EditTransitions): CodeEdit;
 }
 
 interface CodeReplace<TOwner> {
@@ -101,7 +102,7 @@ interface CodeReplace<TOwner> {
     code: CodeTag,
     duration: number,
     transitions?: EditTransitions,
-  ): ThreadGenerator;
+  ): CodeEdit;
   (
     range: CodeRange,
     duration?: number,
@@ -112,10 +113,10 @@ interface CodeReplace<TOwner> {
 type TagGenerator = (
   strings: TemplateStringsArray,
   ...tags: CodeTag[]
-) => ThreadGenerator;
+) => CodeEdit;
 
 export interface CodeSignalHelpers<TOwner> {
-  edit(duration?: number, transitions?: EditTransitions): TagGenerator;
+  edit(duration?: number, options?: CodeEditOptions): TagGenerator;
   append: CodeModifier<TOwner>;
   prepend: CodeModifier<TOwner>;
   insert: CodeInsert<TOwner>;
@@ -159,6 +160,14 @@ export function nestedCode(piece: CodePiece): NestedCode | null {
   return null;
 }
 
+/** A node that draws a code signal as its own code. */
+export interface CodeHost {
+  highlighter(): CodeHighlighter | null;
+  differ(): EditDiffer;
+  resolvedTransitions(): CodeTransitions;
+  layoutUnits(units: readonly ContentUnit<CodePiece>[]): CodeLayout;
+}
+
 export class CodeSignalContext<TOwner>
   extends SignalContext<PossibleCodeScope, CodeScope, TOwner>
   implements CodeSignalHelpers<TOwner>
@@ -168,6 +177,9 @@ export class CodeSignalContext<TOwner>
 
   /** The keys of the value the last edit wrote. */
   private readonly keys = createSignal<CodeKeys | null>(null);
+
+  /** The node that draws this signal as its own code. */
+  private readonly host = createSignal<CodeHost | null>(null);
 
   /** The units of the value, keyed from `keys` when the value is the same. */
   public readonly units = createComputed(() =>
@@ -180,17 +192,16 @@ export class CodeSignalContext<TOwner>
     private readonly highlighter?: SignalValue<CodeHighlighter | null>,
   ) {
     super(initial, deepLerp, owner);
-    if (owner instanceof Code) {
-      this.highlighter ??= owner.highlighter;
-    }
     const adapter: ContentAdapter<CodePiece, CodeSnapshot, CodeChange> = {
       ...CodePieces,
       layout: units => this.layout(units),
+      measures: 'start',
       change: (removed, inserted) => ({
         removedRows: rows(removed),
         insertedRows: rows(inserted),
       }),
-      snapshots: source => {
+      snapshots: units => {
+        const source = joinText(CodePieces, units);
         const highlight = highlightOf(this.drawnHighlighter(), source);
         return (from, to, at) => ({
           text: source.slice(from, to),
@@ -216,6 +227,11 @@ export class CodeSignalContext<TOwner>
     }
   }
 
+  /** Plan and draw this signal's edits with `host`, the node that draws it. */
+  public drawWith(host: CodeHost) {
+    this.host(host);
+  }
+
   public override isTweening(): boolean {
     return this.motion.entries.size() > 0;
   }
@@ -237,7 +253,7 @@ export class CodeSignalContext<TOwner>
     duration: number,
     timingFunction: TimingFunction,
   ): ThreadGenerator {
-    const highlighter = unwrap(this.highlighter);
+    const highlighter = this.drawnHighlighter();
     if (highlighter) {
       yield (async () => {
         do {
@@ -251,7 +267,7 @@ export class CodeSignalContext<TOwner>
     yield* this.animate(
       units => ({
         next: target,
-        replacements: pairCode(
+        ...this.differ().diff(
           textOf(units),
           target.map(pieceText).join(''),
           this.tokenizer(),
@@ -271,7 +287,7 @@ export class CodeSignalContext<TOwner>
 
   public edit(
     duration: number = 0.6,
-    transitions?: EditTransitions,
+    {differ, ...transitions}: CodeEditOptions = {},
   ): TagGenerator {
     return (strings, ...tags) =>
       this.animate(
@@ -280,6 +296,7 @@ export class CodeSignalContext<TOwner>
             textOf(units),
             CODE(strings, ...tags),
             this.tokenizer(),
+            differ ?? this.differ(),
           ),
         duration,
         transitions,
@@ -291,13 +308,13 @@ export class CodeSignalContext<TOwner>
     code: CodeTag,
     duration: number,
     transitions?: EditTransitions,
-  ): ThreadGenerator;
+  ): CodeEdit;
   public append(duration?: number, transitions?: EditTransitions): TagGenerator;
   public append(
     first: CodeTag | number = 0.6,
     second?: number | EditTransitions,
     third?: EditTransitions,
-  ): TOwner | ThreadGenerator | TagGenerator {
+  ): TOwner | CodeEdit | TagGenerator {
     return this.modify(
       (units, code) => {
         const end = textOf(units).length;
@@ -314,7 +331,7 @@ export class CodeSignalContext<TOwner>
     code: CodeTag,
     duration: number,
     transitions?: EditTransitions,
-  ): ThreadGenerator;
+  ): CodeEdit;
   public prepend(
     duration?: number,
     transitions?: EditTransitions,
@@ -323,7 +340,7 @@ export class CodeSignalContext<TOwner>
     first: CodeTag | number = 0.6,
     second?: number | EditTransitions,
     third?: EditTransitions,
-  ): TOwner | ThreadGenerator | TagGenerator {
+  ): TOwner | CodeEdit | TagGenerator {
     return this.modify(
       (units, code) => spliceUnits(units, 0, 0, codePieces(code)),
       first,
@@ -338,7 +355,7 @@ export class CodeSignalContext<TOwner>
     code: CodeTag,
     duration: number,
     transitions?: EditTransitions,
-  ): ThreadGenerator;
+  ): CodeEdit;
   public insert(
     point: CodePoint,
     duration?: number,
@@ -349,7 +366,7 @@ export class CodeSignalContext<TOwner>
     first: CodeTag | number = 0.6,
     second?: number | EditTransitions,
     third?: EditTransitions,
-  ): TOwner | ThreadGenerator | TagGenerator {
+  ): TOwner | CodeEdit | TagGenerator {
     return this.modify(
       (units, code) => replaceRange(units, [point, point], code),
       first,
@@ -363,12 +380,12 @@ export class CodeSignalContext<TOwner>
     range: CodeRange,
     duration: number,
     transitions?: EditTransitions,
-  ): ThreadGenerator;
+  ): CodeEdit;
   public remove(
     range: CodeRange,
     duration?: number,
     transitions?: EditTransitions,
-  ): TOwner | ThreadGenerator {
+  ): TOwner | CodeEdit {
     const plan: CodePlan = units => replaceRange(units, range, '');
     return duration === undefined
       ? this.change(plan)
@@ -381,7 +398,7 @@ export class CodeSignalContext<TOwner>
     code: CodeTag,
     duration: number,
     transitions?: EditTransitions,
-  ): ThreadGenerator;
+  ): CodeEdit;
   public replace(
     range: CodeRange,
     duration?: number,
@@ -392,7 +409,7 @@ export class CodeSignalContext<TOwner>
     first: CodeTag | number = 0.6,
     second?: number | EditTransitions,
     third?: EditTransitions,
-  ): TOwner | ThreadGenerator | TagGenerator {
+  ): TOwner | CodeEdit | TagGenerator {
     return this.modify(
       (units, code) => replaceRange(units, range, code),
       first,
@@ -408,6 +425,7 @@ export class CodeSignalContext<TOwner>
   public override dispose() {
     this.units.context.dispose();
     this.keys.context.dispose();
+    this.host.context.dispose();
     super.dispose();
   }
 
@@ -423,7 +441,7 @@ export class CodeSignalContext<TOwner>
     first: CodeTag | number,
     second?: number | EditTransitions,
     third?: EditTransitions,
-  ): TOwner | ThreadGenerator | TagGenerator {
+  ): TOwner | CodeEdit | TagGenerator {
     return editCall(
       {
         change: p => this.change(p),
@@ -449,11 +467,12 @@ export class CodeSignalContext<TOwner>
     duration: number,
     transitions?: EditTransitions,
     timing: TimingFunction = easeInOutCubic,
-  ): ThreadGenerator {
+  ): CodeEdit {
     return this.motion.animate(
       () => this.units(),
       units => this.write(units),
       plan,
+      codeRange,
       duration,
       timing,
       transitions,
@@ -466,36 +485,31 @@ export class CodeSignalContext<TOwner>
     this.set(record.value);
   }
 
+  private differ(): EditDiffer {
+    return this.host()?.differ() ?? DefaultEditDiffer;
+  }
+
   private tokenizer(): CodeTokenizer {
-    const highlighter = unwrap(this.highlighter);
+    const highlighter = this.drawnHighlighter();
     return highlighter
       ? (input: string) => highlighter.tokenize(input)
       : defaultTokenize;
   }
 
-  /** The Code node that draws this signal as its own code. */
-  private drawnBy(): Code | null {
-    const owner = this.owner;
-    return owner instanceof Code && owner.code.context === this ? owner : null;
-  }
-
   private transitions(): CodeTransitions {
-    return this.drawnBy()?.resolvedTransitions() ?? DefaultCodeTransitions;
+    return this.host()?.resolvedTransitions() ?? DefaultCodeTransitions;
   }
 
   private layout(units: readonly ContentUnit<CodePiece>[]): CodeLayout {
     return (
-      this.drawnBy()?.layoutUnits(units) ??
+      this.host()?.layoutUnits(units) ??
       new CodeLayout(units, this.motion, text => text.length, nestedCode)
     );
   }
 
   private drawnHighlighter(): CodeHighlighter | null {
-    return (
-      this.drawnBy()?.highlighter() ??
-      unwrap(this.highlighter) ??
-      Code.defaultHighlighter
-    );
+    const host = this.host();
+    return host ? host.highlighter() : (unwrap(this.highlighter) ?? null);
   }
 
   private *morphs(
@@ -503,7 +517,7 @@ export class CodeSignalContext<TOwner>
     after: string,
     survivors: readonly Survivor[],
   ): Iterable<[UnitKey, CodeSnapshot]> {
-    const highlighter = this.drawnBy()?.highlighter();
+    const highlighter = this.host()?.highlighter();
     const from = highlightOf(highlighter, before);
     const to = highlightOf(highlighter, after);
     if (!from || !to) {

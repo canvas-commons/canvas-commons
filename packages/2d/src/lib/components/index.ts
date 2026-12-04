@@ -21,6 +21,13 @@ export * from './Shape';
 export * from './Spline';
 export * from './SVG';
 export * from './Txt';
+export type {TxtChange, TxtRange, TxtTag, TxtTransitions} from './txtContent';
+export type {
+  TxtEditOptions,
+  TxtMotion,
+  TxtSignal,
+  TxtSignalHelpers,
+} from './TxtSignal';
 export * from './types';
 export * from './Video';
 export * from './View2D';

@@ -1,3 +1,5 @@
+import {CHAR_WIDTH} from './sceneFixtures';
+
 export type PaintCall = {
   kind: 'fill' | 'stroke';
   text: string;
@@ -13,6 +15,10 @@ export type PaintCall = {
   /** Where the pen lands once the transform in place is applied. */
   penX: number;
   penY: number;
+  /** The uniform scale of the transform in place. */
+  scale: number;
+  /** The horizontal extent the clip in place lets through, or `null` with no clip. */
+  clip: readonly [number, number] | null;
 };
 
 const TRACKED = [
@@ -28,8 +34,8 @@ const TRACKED = [
 
 type Fixture = Partial<CanvasRenderingContext2D>;
 
-/** Translation and rotation the fixture's transform calls have applied. */
-type Transform = {x: number; y: number; angle: number};
+/** Translation, rotation and uniform scale the fixture's transform calls have applied. */
+type Transform = {x: number; y: number; angle: number; scale: number};
 
 /** Preserve paint state across nested draws so opacity is observable. */
 export function recordingTextContext(): {
@@ -37,8 +43,11 @@ export function recordingTextContext(): {
   context: CanvasRenderingContext2D;
 } {
   const calls: PaintCall[] = [];
-  const stack: {state: Fixture; transform: Transform}[] = [];
-  let transform: Transform = {x: 0, y: 0, angle: 0};
+  type Clip = readonly [number, number] | null;
+  const stack: {state: Fixture; transform: Transform; clip: Clip}[] = [];
+  let transform: Transform = {x: 0, y: 0, angle: 0, scale: 1};
+  let clip: Clip = null;
+  let path: Clip = null;
   const record = (
     kind: 'fill' | 'stroke',
     text: string,
@@ -58,8 +67,10 @@ export function recordingTextContext(): {
       letterSpacing: parseFloat(fixture.letterSpacing ?? '0') || 0,
       textAlign: fixture.textAlign ?? 'start',
       direction: fixture.direction ?? 'inherit',
-      penX: transform.x + x * cos - y * sin,
-      penY: transform.y + x * sin + y * cos,
+      penX: transform.x + (x * cos - y * sin) * transform.scale,
+      penY: transform.y + (x * sin + y * cos) * transform.scale,
+      scale: transform.scale,
+      clip,
     });
   };
 
@@ -85,32 +96,65 @@ export function recordingTextContext(): {
     save() {
       const state: Fixture = {};
       for (const key of TRACKED) Object.assign(state, {[key]: fixture[key]});
-      stack.push({state, transform: {...transform}});
+      stack.push({state, transform: {...transform}, clip});
     },
     restore() {
       const saved = stack.pop();
       if (!saved) return;
       Object.assign(fixture, saved.state);
       transform = saved.transform;
+      clip = saved.clip;
     },
     setLineDash() {},
     setTransform() {
-      transform = {x: 0, y: 0, angle: 0};
+      transform = {x: 0, y: 0, angle: 0, scale: 1};
     },
     translate(x: number, y: number) {
       const cos = Math.cos(transform.angle);
       const sin = Math.sin(transform.angle);
       transform = {
-        x: transform.x + x * cos - y * sin,
-        y: transform.y + x * sin + y * cos,
+        x: transform.x + (x * cos - y * sin) * transform.scale,
+        y: transform.y + (x * sin + y * cos) * transform.scale,
         angle: transform.angle,
+        scale: transform.scale,
       };
     },
     rotate(angle: number) {
       transform = {...transform, angle: transform.angle + angle};
     },
-    transform() {},
+    scale(x: number) {
+      transform = {...transform, scale: transform.scale * x};
+    },
+    transform(
+      a: number,
+      b: number,
+      _c: number,
+      _d: number,
+      e: number,
+      f: number,
+    ) {
+      fixture.translate?.(e, f);
+      fixture.rotate?.(Math.atan2(b, a));
+      fixture.scale?.(Math.hypot(a, b), Math.hypot(a, b));
+    },
     drawImage() {},
+    beginPath() {
+      path = null;
+    },
+    rect(x: number, _y: number, width: number) {
+      const left = transform.x + x * transform.scale;
+      path = [left, left + width * transform.scale];
+    },
+    clip() {
+      if (!path) return;
+      clip = clip
+        ? [Math.max(clip[0], path[0]), Math.min(clip[1], path[1])]
+        : path;
+    },
+    measureText(text: string) {
+      const spacing = parseFloat(fixture.letterSpacing ?? '0') || 0;
+      return {width: [...text].length * (CHAR_WIDTH + spacing)} as TextMetrics;
+    },
     fillText(text: string, x: number, y: number) {
       record('fill', text, x, y);
     },

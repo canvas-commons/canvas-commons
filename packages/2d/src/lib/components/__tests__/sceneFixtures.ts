@@ -24,3 +24,10 @@ export function kernedWidth(text: string): number {
   const pairs = text.split('AV').length - 1;
   return text.length * CHAR_WIDTH - pairs * KERN;
 }
+
+/** When an edit of one second with the default timing reaches `progress`. */
+export function timeAt(progress: number): number {
+  return progress < 0.5
+    ? Math.cbrt(progress / 4)
+    : 1 - Math.cbrt((1 - progress) / 4);
+}

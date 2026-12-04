@@ -1,5 +1,11 @@
 import {Vector2} from '@canvas-commons/core';
-import {ContentLayout, ContentMotion, ContentUnit, UnitKey} from '../content';
+import {
+  ContentLayout,
+  ContentMotion,
+  ContentUnit,
+  DrawnUnit,
+  UnitKey,
+} from '../content';
 import {CodePiece, pieceText} from './CodeContent';
 import {CodeHighlighter, HighlightResult} from './CodeHighlighter';
 
@@ -27,6 +33,8 @@ export interface CodeFragmentDrawingInfo {
   time: number;
   alpha: number;
   scale: number;
+  reveal: readonly [number, number];
+  unit: DrawnUnit;
 }
 
 /** The rows a change removes and inserts. */
@@ -51,22 +59,25 @@ export type FindNestedCode = (piece: CodePiece) => NestedCode | null;
 /** A unit of a code signal that the units of its value are nested in. */
 export interface CodeEmbed {
   readonly key: UnitKey;
+  /** The region that holds the unit. */
+  readonly region: CodeRegion;
+}
+
+/** One place the text of a code signal is drawn; a signal embedded twice has two. */
+export interface CodeRegion {
   readonly motion: CodeMotion;
+  readonly from: number;
+  /** The units the region is nested in, outermost first. */
+  readonly embeds: readonly CodeEmbed[];
 }
 
 export interface CodeLayoutUnit {
   readonly key: UnitKey;
-  readonly motion: CodeMotion;
-  readonly embeds: readonly CodeEmbed[];
+  readonly region: CodeRegion;
   readonly from: number;
   readonly text: string;
   /** The cell and row the unit starts at. */
   readonly start: Vector2;
-}
-
-export interface CodeRegion {
-  readonly from: number;
-  readonly embeds: readonly CodeEmbed[];
 }
 
 /** Advance a grid cursor over `text`. */
@@ -81,7 +92,8 @@ export function advance(cells: CodeCells, at: Vector2, text: string): Vector2 {
 /** Units on a monospace grid, in cells and rows. */
 export class CodeLayout implements ContentLayout {
   public readonly units: CodeLayoutUnit[] = [];
-  public readonly regions = new Map<CodeMotion, CodeRegion>();
+  /** The root region first, then each nested one in drawing order. */
+  public readonly regions: CodeRegion[] = [];
   public readonly text: string;
   public readonly size: Vector2;
   private readonly starts = new Map<UnitKey, Vector2>();
@@ -98,28 +110,24 @@ export class CodeLayout implements ContentLayout {
     let width = 0;
     const walk = (
       units: readonly ContentUnit<CodePiece>[],
-      motion: CodeMotion,
-      embeds: readonly CodeEmbed[],
+      region: CodeRegion,
     ) => {
+      this.regions.push(region);
       for (const {key, piece} of units) {
         this.starts.set(key, at);
         const inner = nested(piece);
         if (inner) {
-          const innerEmbeds = [...embeds, {key, motion}];
-          if (!this.regions.has(inner.motion)) {
-            this.regions.set(inner.motion, {
-              from: text.length,
-              embeds: innerEmbeds,
-            });
-          }
-          walk(inner.units, inner.motion, innerEmbeds);
+          walk(inner.units, {
+            motion: inner.motion,
+            from: text.length,
+            embeds: [...region.embeds, {key, region}],
+          });
           continue;
         }
         const unitText = pieceText(piece);
         this.units.push({
           key,
-          motion,
-          embeds,
+          region,
           from: text.length,
           text: unitText,
           start: at,
@@ -141,7 +149,7 @@ export class CodeLayout implements ContentLayout {
         at = end;
       }
     };
-    walk(units, motion, []);
+    walk(units, {motion, from: 0, embeds: []});
     this.text = text;
     this.size = new Vector2(width, this.units.length > 0 ? at.y + 1 : 0);
   }
@@ -186,6 +194,10 @@ export class CodeLayout implements ContentLayout {
       }
     }
     return [low, offset - this.lineStarts[low]];
+  }
+
+  public lineAt(offset: number): number {
+    return this.point(offset)[0];
   }
 }
 

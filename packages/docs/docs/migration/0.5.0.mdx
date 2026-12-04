@@ -74,7 +74,6 @@ its parents are drawn from where they were to where flex puts them.
 - A subclass that overrides the protected `tweenWidth`, `tweenHeight`,
   `tweenPadding`, `tweenMargin` or `tweenGap` with an interpolation parameter no
   longer compiles. Drop the parameter.
-- A `Txt` with a tweened width wraps at the target width from the first frame.
 
 To read the value drawn in the middle of a `padding` tween, tween a signal of
 your own and pass it to `padding`:
@@ -115,6 +114,22 @@ const [fragments, index] = extractRange(range, tags);
 yield * code().code.replace(range, 'new code', 0.6);
 ```
 
+### `Code` draw hooks
+
+0.4.0: `DrawHooks.token` is required, and the default `drawHooks` holds one.
+0.5.0: `token` is optional, the default `drawHooks` is empty, and the hook gets
+the unit it draws as a sixth argument. A hook that wraps another must pass the
+unit on, and fall back to `DrawToken` when the other has no `token`:
+
+```ts
+// 0.4.0
+const {token} = code().drawHooks();
+token(ctx, text, position, color, selection);
+// 0.5.0
+const token = code().drawHooks().token ?? DrawToken;
+token(ctx, text, position, color, selection, unit);
+```
+
 ### `Code` selection tween
 
 0.4.0: the `Code.oldSelection` field and the `Code.selectionProgress` signal
@@ -133,6 +148,29 @@ const from = code().selection();
 const progress = createSignal(0);
 yield * all(code().selection(lines(2), 1), progress(1, 1));
 ```
+
+### Diffed `Code` and `Txt` edits move text
+
+0.4.0: text that a diffed tween removes in one place and inserts in another
+fades out and in. 0.5.0: it moves to its new place. To keep the fade, give a
+node or one edit the `ReplacingDiffer`:
+
+```tsx
+<Code differ={ReplacingDiffer} />;
+<Txt differ={ReplacingDiffer} />;
+yield * code().code.edit(1, {differ: ReplacingDiffer})`f(b, a);`;
+```
+
+### `Txt` text tweens are edits
+
+0.4.0: `text(value, duration)` types the new text over the old one, and the text
+does not wrap during the tween unless the node has a fixed width. 0.5.0: it
+types the same characters as one edit, like `text.edit`. `text()` holds the
+target from the first frame, and each line typed so far keeps the breaks it ends
+with. A cancelled tween ends at the target, and a clone copies the target. A
+custom interpolation function, or a tween on a `textPath`, writes the
+interpolated string on each frame, as in 0.4.0. The protected `Txt.tweenText` is
+removed; the `text` signal runs the tween.
 
 ### `Latex` subclasses
 

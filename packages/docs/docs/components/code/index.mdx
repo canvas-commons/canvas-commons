@@ -656,6 +656,49 @@ function example() {
 
 This method uses the patience diff algorithm to determine the differences
 between the old and new code snippets. It then animates the changes accordingly.
+Text that the new code removes in one place and inserts unchanged in another
+moves there, so a swapped parameter or an extracted line travels instead of
+fading out and in.
+
+The `differ` property plans these tweens; `ReplacingDiffer` fades every change
+instead. An edit can pass its own: `code.edit(1, {differ: ReplacingDiffer})`. A
+differ's `diff(before, after, tokenize)` returns the `replacements` (each old
+range `[from, to)` that becomes `length` new characters) and the `moves` (each
+old range `[from, to)` that shows again at `at`, inside a replacement on each
+side). This one keeps every name that appears once on each side, as a syntax
+tree match would, and fades the rest:
+
+```tsx
+import {Code, EditDiffer} from '@canvas-commons/2d';
+
+const names = (text: string) => {
+  const found = new Map<string, number>();
+  for (const {0: name, index} of text.matchAll(/\w+/g)) {
+    found.set(name, found.has(name) ? -1 : index);
+  }
+  return found;
+};
+
+const byName: EditDiffer = {
+  diff(before, after) {
+    const old = names(before);
+    const moves = [...names(after)]
+      .flatMap(([name, at]) => {
+        const from = old.get(name);
+        return from !== undefined && from >= 0 && at >= 0
+          ? [{from, to: from + name.length, at}]
+          : [];
+      })
+      .sort((a, b) => a.from - b.from);
+    return {
+      replacements: [{from: 0, to: before.length, length: after.length}],
+      moves,
+    };
+  },
+};
+
+<Code differ={byName} code={source} />;
+```
 
 ### `append` and `prepend`
 
@@ -897,13 +940,45 @@ ${remove(`  return 7;
 </TabItem>
 </Tabs>
 
+Every edit returns the ranges it changes. `leaving` holds the ranges of the old
+code that the edit removes or replaces, and `arriving` the ranges of the new
+code that it inserts or replaces. `moving` holds each piece of code the edit
+carries to another place, with its range `before` and `after`. `progress` is a
+signal that goes from 0 to 1 as the edit plays. They are known when the edit is
+created, so a scene can highlight the new code with
+[`getSelectionBBox`](/api/2d/components/Code#getSelectionBBox):
+
+```tsx
+makeScene2D(function* (view) {
+  const code = createRef<Code>();
+  view.add(<Code ref={code} code="const alpha = 1;" />);
+
+  const edit = code().code.replace(word(0, 6, 5), 'delta', 1);
+  const [bbox] = code().getSelectionBBox(edit.arriving[0]);
+  code().add(
+    <Rect
+      anchor={-1}
+      position={bbox.position}
+      size={bbox.size}
+      opacity={edit.progress}
+      lineWidth={2}
+      stroke="white"
+    />,
+  );
+  yield* edit;
+});
+```
+
 ### Transitions
 
 The `transitions` property of a `Code` node changes how its edits look. It takes
 the hooks `incoming`, `outgoing`, `move` and `morph`, which override
 `Code.defaultTransitions`. An edit can pass its own transitions as the last
 argument, and they override both. A hook gets the pose of a unit, the progress
-of the edit, and the change, and returns the pose to draw.
+of the edit, the change, and the unit, and returns the pose to draw. The unit
+holds its `role` in the edit (`staying`, `moving`, `arriving` or `leaving`), and
+its span `before` and `after` the edit: offsets, and the `[line, column]` of its
+`start` and `end`.
 
 ```tsx editor
 import {Code, makeScene2D} from '@canvas-commons/2d';
@@ -931,6 +1006,85 @@ export default makeScene2D(function* (view) {
   yield* code().code.replace(code().findFirstRange('7'), '42', 1);
   yield* waitFor(0.5);
 });
+```
+
+Here each line waits a little longer than the line above it, and a parameter
+that moves past another arcs over it:
+
+```tsx editor
+import {Code, makeScene2D} from '@canvas-commons/2d';
+import {clamp, createRef, Vector2, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const code = createRef<Code>();
+
+  view.add(
+    <Code
+      ref={code}
+      fontSize={28}
+      code={'const sum = add(a, b);\nlog(sum);'}
+      transitions={{
+        move: (pose, progress, delta, unit) => {
+          const line = unit.line ?? 0;
+          const local = clamp(0, 1, (progress - 0.2 * line) / 0.6);
+          const lift = unit.role === 'moving' ? Math.sin(Math.PI * local) : 0;
+          return {
+            ...pose,
+            position: pose.position
+              .add(Vector2.lerp(delta, Vector2.zero, local))
+              .addY(-0.6 * lift),
+          };
+        },
+      }}
+    />,
+  );
+
+  yield* waitFor(0.5);
+  yield* code().code('// sum\nconst sum = add(b, a);\nlog(sum);', 1.2);
+  yield* waitFor(0.5);
+});
+```
+
+`TypedTransitions` erases old text and types new text in the place it ends in.
+`FadeTransitions`, `WipeTransitions` and `SnapTransitions` are the other
+ready-made looks; see [`Txt`](/docs/txt#looks). Each hook sets the `opacity`,
+`position` or `reveal` of a pose. `reveal` is the range of a unit's characters
+that is drawn, from `[0, 1]` for all of them.
+
+```tsx
+import {Code, TypedTransitions} from '@canvas-commons/2d';
+
+<Code code={'const number = 7;'} transitions={TypedTransitions} />;
+```
+
+### Draw hooks
+
+The experimental `drawHooks` property draws the code yourself. `token` draws
+each run of text and `line` draws once per line, empty lines included, before
+the tokens; each is optional, and `DrawToken` is the default token drawing. Both
+get the same unit as the transitions, with `span` and `line` saying where it is
+drawn, so a state kept by line follows its line through an edit. Draw hooks need
+`experimentalFeatures: true` in the project.
+
+```tsx
+<Code
+  drawHooks={{
+    token(ctx, text, position, color, selection, unit) {
+      if (redacted().has(unit.line)) {
+        ctx.fillStyle = color;
+        ctx.fillRect(position.x, position.y, ctx.measureText(text).width, 24);
+      } else {
+        DrawToken(ctx, text, position, color, selection, unit);
+      }
+    },
+    line(ctx, position, unit) {
+      const old = unit.progress < 0.5 ? unit.before : null;
+      const number = old ? old.start[0] : unit.line;
+      ctx.fillText(`${number + 1}`, position.x - 60, position.y);
+    },
+  }}
+  code={source}
+/>
 ```
 
 ### Signals

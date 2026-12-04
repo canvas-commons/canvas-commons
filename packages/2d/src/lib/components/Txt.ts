@@ -767,8 +767,7 @@ export class Txt extends Shape {
     if (wrapWidth === null && containerWidth && this.textWrap() !== false) {
       const computedWidth = this.computedSize().x;
       if (Number.isFinite(computedWidth)) {
-        // The +0.5 absorbs yoga's pixel rounding, mirroring effectiveMaxWidth.
-        wrapWidth = computedWidth + 0.5;
+        wrapWidth = computedWidth;
       }
     }
     const keepWrap = this.textWrap() !== false && wrapWidth !== null;
@@ -2329,10 +2328,9 @@ export class Txt extends Shape {
       return desiredWidth;
     }
     // Flex/percent Txts have no numeric width; wrap at the yoga-resolved one.
-    // The +0.5 absorbs yoga's pixel rounding, which would otherwise re-wrap.
     const computedWidth = this.computedSize().x;
     return Number.isFinite(computedWidth)
-      ? computedWidth + 0.5
+      ? computedWidth
       : Number.POSITIVE_INFINITY;
   }
 

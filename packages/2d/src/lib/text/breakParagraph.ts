@@ -15,7 +15,7 @@ import {
 } from './lineBands';
 import type {ItemRange, ParagraphVerticalMetrics} from './lineMetrics';
 import {lineBoxHeight} from './lineMetrics';
-import {lineSpanItemRange, measureLineSpan} from './lineSpan';
+import {lineSpanItemRange, measureLineSpansFrom} from './lineSpan';
 import type {
   ParagraphChunk,
   ParagraphCursor,
@@ -56,6 +56,12 @@ export type BrokenLine = {
   readonly items: ItemRange;
   /** Width the line paints, hyphen and letter spacing included. */
   readonly width: number;
+  /**
+   * Width a break pass tests the line against. It passes the painted width
+   * where a word broken by grapheme fits on unkerned advances, and where an
+   * ink fit drops a negative gap after the last glyph.
+   */
+  readonly fit: number;
   /** Free horizontal segment of the band the line was broken in. */
   readonly segment: Interval;
   readonly height: number;
@@ -195,7 +201,8 @@ export function breakParagraph(
     };
     const span = {start, end};
     const range = lineSpanItemRange(span);
-    const paint = measureLineSpan(items, span, segment.left);
+    const measure = measureLineSpansFrom(items, start, segment.left, inkFit);
+    const paint = measure.paintTo(end);
     const height = lineBoxHeight(items, vertical, range);
     const placed = placeIn(height);
     lines.push({
@@ -203,6 +210,7 @@ export function breakParagraph(
       end,
       items: range,
       width: paint,
+      fit: measure.fitTo(end),
       segment: placed,
       height,
       top,

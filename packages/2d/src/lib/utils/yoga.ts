@@ -22,8 +22,13 @@ import type {
 export {Edge, Gutter, MeasureMode, PositionType, Yoga};
 export type {MeasureFunction, YogaNode};
 
+const UnroundedConfig = Yoga.Config.create();
+// Yoga snaps boxes to the pixel grid only on a pass that visits the root, so
+// a rounded size would depend on which passes ran before it was read.
+UnroundedConfig.setPointScaleFactor(0);
+
 export function createYogaNode(): YogaNode {
-  return Yoga.Node.create();
+  return Yoga.Node.create(UnroundedConfig);
 }
 
 export function toYogaFlexDirection(

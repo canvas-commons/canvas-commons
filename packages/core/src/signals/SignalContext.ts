@@ -257,13 +257,13 @@ export class SignalContext<
     this.runningTweens++;
     const token = ++this.latestTween;
     try {
-      yield* this.extensions.tweener(
+      const result = yield* this.extensions.tweener(
         value,
         duration,
         timingFunction,
         interpolationFunction,
       );
-      if (this.tweening && token === this.latestTween) {
+      if (result !== 'applied' && this.tweening && token === this.latestTween) {
         this.set(value);
       }
     } finally {

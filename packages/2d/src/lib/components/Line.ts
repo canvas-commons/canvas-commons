@@ -22,7 +22,6 @@ import {computed, initial, nodeName, signal} from '../decorators';
 import {arc, drawLine, drawPivot, lineTo, moveTo} from '../utils';
 import lineWithoutPoints from './__logs__/line-without-points';
 import {Curve, CurveProps} from './Curve';
-import {Layout} from './Layout';
 
 export interface LineProps extends CurveProps {
   /**
@@ -308,7 +307,7 @@ export class Line extends Curve {
       points = custom
         ? custom.map(signal => new Vector2(unwrap(signal)))
         : this.children()
-            .filter(child => !(child instanceof Layout) || child.isLayoutRoot())
+            .filter(child => child.isLayoutRoot())
             .map(child => child.position());
     }
 

@@ -1,7 +1,7 @@
 export * from './canvasStyleSignal';
 export * from './colorSignal';
 export * from './compound';
-export {computed} from './computed';
+export {computed, isComputing} from './computed';
 export * from './defaultStyle';
 export * from './filtersSignal';
 export * from './initializers';

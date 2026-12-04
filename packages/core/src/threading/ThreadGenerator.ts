@@ -38,9 +38,9 @@ export function isPromisable(value: any): value is Promisable<any> {
  * const result = yield asyncFunction();
  * ```
  */
-export type ThreadGenerator = Generator<
+export type ThreadGenerator<TReturn = void> = Generator<
   ThreadGenerator | Promise<any> | Promisable<any> | void,
-  void,
+  TReturn,
   Thread | any
 >;
 

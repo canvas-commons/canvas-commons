@@ -30,3 +30,12 @@ export function disposeComputed(instance: object) {
   }
   COMPUTED.delete(instance);
 }
+
+function isComputed(value: object): value is Computed<unknown> {
+  return 'context' in value;
+}
+
+/** Whether a method decorated with `@computed()` is calculating right now. */
+export function isComputing(method: object): boolean {
+  return isComputed(method) && method.context.isCollecting();
+}

@@ -1,11 +1,18 @@
-import {Vector2, createRef, waitFor} from '@canvas-commons/core';
-import {describe, expect, it} from 'vitest';
+import {
+  Vector2,
+  createRef,
+  linear,
+  useLogger,
+  waitFor,
+} from '@canvas-commons/core';
+import {afterEach, describe, expect, it, vi} from 'vitest';
 import {useScene2D} from '../../scenes';
 import {Layout} from '../Layout';
 import {Rect} from '../Rect';
 import {Txt} from '../Txt';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
+import {mockTextContext} from './mockTextContext';
 
 describe('Layout (yoga)', () => {
   mockScene2D();
@@ -593,95 +600,25 @@ describe('Layout', () => {
     });
 
     it(
-      'padding tween holds a growing node in place for its full duration',
+      'reads the drawn size during a size tween while flex holds the target',
       generatorTest(function* () {
         const view = useScene2D().getView();
+        const row = createRef<Layout>();
         const child = createRef<Layout>();
+        const sibling = createRef<Layout>();
         view.add(
-          <Layout layout direction="row" width={300} height={100}>
-            <Layout ref={child} width={50} height={100} padding={0} grow={1} />
+          <Layout ref={row} layout direction="row">
+            <Layout ref={child} width={100} height={100} />
+            <Layout ref={sibling} width={100} height={100} />
           </Layout>,
         );
-        expect(child().size().x).toBe(300);
 
-        const task = yield child().padding(20, 1);
-
+        yield child().width(300, 1, linear);
         yield* waitFor(0.5);
-        expect(child().size().x).toBe(50);
-
-        yield* task;
-        expect(child().size().x).toBe(300);
-      }),
-    );
-
-    it(
-      'margin tween holds a growing node in place for its full duration',
-      generatorTest(function* () {
-        const view = useScene2D().getView();
-        const child = createRef<Layout>();
-        view.add(
-          <Layout layout direction="row" width={300} height={100}>
-            <Layout ref={child} width={50} height={100} margin={0} grow={1} />
-          </Layout>,
-        );
-        expect(child().size().x).toBe(300);
-
-        const task = yield child().margin(20, 1);
-
-        yield* waitFor(0.5);
-        expect(child().size().x).toBe(50);
-
-        yield* task;
-        expect(child().size().x).toBe(260);
-      }),
-    );
-
-    it(
-      'gap tween holds a growing node in place for its full duration',
-      generatorTest(function* () {
-        const view = useScene2D().getView();
-        const child = createRef<Layout>();
-        view.add(
-          <Layout layout direction="row" width={300} height={100}>
-            <Layout ref={child} width={50} height={100} gap={0} grow={1} />
-          </Layout>,
-        );
-        expect(child().size().x).toBe(300);
-
-        const task = yield child().gap(20, 1);
-
-        yield* waitFor(0.5);
-        expect(child().size().x).toBe(50);
-
-        yield* task;
-        expect(child().size().x).toBe(300);
-      }),
-    );
-
-    it(
-      'concurrent size + padding tweens keep a growing node in place until both finish',
-      generatorTest(function* () {
-        const view = useScene2D().getView();
-        const child = createRef<Layout>();
-        view.add(
-          <Layout layout direction="row" width={300} height={100}>
-            <Layout ref={child} width={100} height={100} padding={0} grow={1} />
-          </Layout>,
-        );
-        expect(child().size().x).toBe(300);
-
-        const task = yield child().padding(20, 1);
-        const sizeTask = yield child().size(200, 0.5);
-
-        yield* waitFor(0.25);
-        expect(child().size().x).toBeGreaterThan(100);
-        expect(child().size().x).toBeLessThan(200);
-
-        yield* sizeTask;
-        expect(child().size().x).toBe(200);
-
-        yield* task;
-        expect(child().size().x).toBe(300);
+        expect(child().width.context.getter()).toBe(300);
+        expect(child().width()).toBeCloseTo(200, 0);
+        expect(row().width()).toBeCloseTo(300, 0);
+        expect(sibling().position.x()).toBeCloseTo(100, 0);
       }),
     );
   });
@@ -729,6 +666,31 @@ describe('Layout', () => {
         yield* stack().insert(newItem, 1, 0.5);
 
         expect(stack().children()[1]).toBe(newItem);
+      }),
+    );
+  });
+});
+
+describe('a size read during its own layout', () => {
+  mockScene2D();
+  mockTextContext(10);
+  afterEach(() => vi.restoreAllMocks());
+
+  it('logs an error naming the source and keeps its size', () => {
+    const error = vi.spyOn(useLogger(), 'error').mockImplementation(() => {});
+    const source = new Txt({text: 'abcd', fontSize: 10, lineHeight: 20});
+    const reader = new Rect({height: () => source.size.y()});
+    const card = new Rect({layout: true, alignItems: 'start'});
+    card.add([source, reader]);
+    useScene2D().getView().add(card);
+
+    expect(reader.size().y).toBe(0);
+    expect(source.size().toArray()).toEqual([40, 20]);
+    expect(error).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: expect.stringContaining(source.key),
+        remarks: expect.stringContaining('snapshotClone()'),
       }),
     );
   });

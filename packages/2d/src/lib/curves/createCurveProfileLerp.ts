@@ -107,8 +107,6 @@ function approximatePolygonPoints(
     points.push(point.position);
   }
 
-  if (polygonArea(points) > 0) points.reverse();
-
   return points;
 }
 
@@ -346,6 +344,10 @@ function getSubcurveInterpolationPolygon(
   const morphPrecision = precision;
   const fromRing = subcurveToPolygon(from, morphPrecision);
   const toRing = subcurveToPolygon(to, morphPrecision);
+  // Match the pair's winding only; one winding for every ring fills holes.
+  if (polygonArea(fromRing.points) * polygonArea(toRing.points) < 0) {
+    fromRing.points.reverse();
+  }
 
   const diff = fromRing.points.length - toRing.points.length;
 

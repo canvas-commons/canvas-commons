@@ -24,6 +24,9 @@ export interface PathProps extends CurveProps {
 
 export class Path extends Curve {
   private currentProfile = createSignal<CurveProfile | null>(null);
+  // A glyph takes about 0.3 ms to parse, and every glyph a Latex tween keeps
+  // recomputes its profile from the same data when the tween ends.
+  private dataProfile: {data: string; profile: CurveProfile} | null = null;
   @signal()
   declare public readonly data: SimpleSignal<string, this>;
 
@@ -34,7 +37,13 @@ export class Path extends Curve {
 
   @computed()
   public override profile(): CurveProfile {
-    return this.currentProfile() ?? getPathProfile(this.data());
+    const current = this.currentProfile();
+    if (current) return current;
+    const data = this.data();
+    if (this.dataProfile?.data !== data) {
+      this.dataProfile = {data, profile: getPathProfile(data)};
+    }
+    return this.dataProfile.profile;
   }
 
   protected override childrenBBox() {

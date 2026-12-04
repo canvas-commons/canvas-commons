@@ -1,4 +1,4 @@
-import {Layout, Rect, Txt, makeScene2D} from '@canvas-commons/2d';
+import {Latex, Layout, Rect, Txt, makeScene2D} from '@canvas-commons/2d';
 import {all, createRef} from '@canvas-commons/core';
 
 const INK = '#000000';
@@ -21,6 +21,10 @@ export default makeScene2D(function* (view) {
     template.remove();
     return place(copy, x, y);
   }
+
+  const latex = () => (<Latex tex="x" fill={INK} fontSize={80} />) as Latex;
+  const latexCopy = snapshot(latex(), -480, -450);
+  const latexControl = place(latex(), 480, -450);
 
   const txt = () => (<Txt text="short" fill={INK} fontSize={48} />) as Txt;
   const txtCopy = snapshot(txt(), -480, -330);
@@ -104,6 +108,8 @@ export default makeScene2D(function* (view) {
   restored().width(100);
 
   yield* all(
+    latexCopy.tex('x + y + z', 1),
+    latexControl.tex('x + y + z', 1),
     txtCopy.text(LONGER, 1),
     txtControl.text(LONGER, 1),
     labelCopy.childrenAs<Txt>()[0].text(LONGER, 1),

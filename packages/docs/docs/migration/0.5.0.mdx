@@ -133,3 +133,77 @@ const from = code().selection();
 const progress = createSignal(0);
 yield * all(code().selection(lines(2), 1), progress(1, 1));
 ```
+
+### `Latex` subclasses
+
+0.4.0: a subclass of `Latex` can override the protected `texToSvg`, `parseSVG`
+and `buildShape`, and call `tweenTex`. 0.5.0: the three methods are removed and
+`tweenTex` has a different body. Move the work into the `tex` of the formula, or
+into the `LatexTransitions` hooks of `fragmentTransition`:
+
+```tsx
+// 0.4.0
+class MyLatex extends Latex {
+  protected override buildShape(data: SVGShapeData) {
+    return super.buildShape(data);
+  }
+}
+// 0.5.0
+<Latex
+  fragmentTransition={{
+    incoming: (pose, progress) => ({...pose, opacity: progress}),
+  }}
+/>;
+```
+
+### `Latex` fade timing
+
+0.4.0: fades run in the first and last 30% of the time of the tween. 0.5.0: they
+run in the first and last 30% of the eased progress.
+
+### `SVGShapeData` names its kind
+
+0.4.0: `SVGShapeData.type` holds the class of the node it builds, and `props`
+are `ShapeProps`. 0.5.0: `kind` names the node, and `props` are the props of
+that node:
+
+```ts
+// 0.4.0
+if (data.type === Path) {
+}
+// 0.5.0
+if (data.kind === 'path') {
+}
+```
+
+### `Latex` formula during a tween
+
+0.4.0: `tex()` returns the formula on screen until a `tex` tween ends. 0.5.0: it
+returns the formula the tween ends with, from its first frame. Read the old
+formula before the tween starts:
+
+```tsx
+export default makeScene2D(function* (view) {
+  const latex = createRef<Latex>();
+  view.add(<Latex ref={latex} tex="x^2" />);
+  const before = latex().tex();
+  yield* latex().tex('x^3', 1);
+});
+```
+
+### `Latex` without marked parts
+
+0.4.0: `Latex.map` indices on a formula with no marked parts address single
+glyphs. 0.5.0: they address the whole formula, which is one fragment with the
+index 0. Mark the parts you address, and use `debugFragments` to see the index
+of each fragment:
+
+```tsx
+// 0.4.0
+<Latex tex="x+y" />
+// 0.5.0
+<Latex tex="{{x}}{{+}}{{y}}" />
+```
+
+Code that walks the children of a `Latex` node finds one more level: first the
+fragment, then its glyphs.

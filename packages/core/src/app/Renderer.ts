@@ -7,6 +7,7 @@ import {clampRemap} from '../tweening/interpolationFunctions';
 import {Vector2} from '../types/Vector';
 import {Semaphore} from '../utils/Semaphore';
 import type {Exporter} from './Exporter';
+import type {LogPayload} from './Logger';
 import {PlaybackManager, PlaybackState} from './PlaybackManager';
 import {PlaybackStatus} from './PlaybackStatus';
 import type {Project} from './Project';
@@ -118,9 +119,12 @@ export class Renderer {
 
     this.estimator.update(1);
     this.state.current = RendererState.Initial;
-    this.finished.dispatch(result);
-    this.sharedWebGLContext.dispose();
-    this.lock.release();
+    try {
+      this.finished.dispatch(result);
+    } finally {
+      this.sharedWebGLContext.dispose();
+      this.lock.release();
+    }
   }
 
   /**
@@ -263,10 +267,7 @@ export class Renderer {
       await exporter?.stop?.(result);
       return result;
     } catch (e) {
-      this.project.logger.error({
-        message: e instanceof Error ? e.message : String(e),
-        stack: e instanceof Error ? e.stack : undefined,
-      });
+      this.project.logger.error(toLogEntry(e));
       return RendererResult.Error;
     }
   }
@@ -311,4 +312,20 @@ export class Renderer {
       this.stage.context,
     );
   }
+}
+
+function toLogEntry(error: unknown): LogPayload | string {
+  if (error instanceof Error) {
+    return {...error, message: error.message, stack: error.stack};
+  }
+  return isLogPayload(error) ? error : String(error);
+}
+
+function isLogPayload(value: unknown): value is LogPayload {
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    'message' in value &&
+    typeof value.message === 'string'
+  );
 }

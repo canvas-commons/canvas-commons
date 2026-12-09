@@ -20,7 +20,7 @@ import {
   paintPlanOf,
 } from './txtInternals';
 
-/** Every text call a node paints, in draw order, in the node's own space. */
+/** Every text call a node paints, in draw order, in its parent's space. */
 function painted(node: Node): PaintCall[] {
   const {calls, context} = recordingTextContext();
   node.render(context);
@@ -29,8 +29,7 @@ function painted(node: Node): PaintCall[] {
 
 /** Baseline of every call a node paints, in the space the node sits in. */
 function baselinesOf(node: Node): Map<string, number> {
-  const at = node.position().y;
-  return new Map(painted(node).map(call => [call.text, at + call.penY]));
+  return new Map(painted(node).map(call => [call.text, call.penY]));
 }
 
 describe('Txt layout cache keys', () => {

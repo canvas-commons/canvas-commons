@@ -22,7 +22,7 @@ import {View2D} from '../View2D';
  * Should be called inside a `describe()` block.
  * Due to js-dom limitations, layouts are not correctly computed.
  */
-export function mockScene2D() {
+export function mockScene2D({experimentalFeatures = false} = {}) {
   const playback = new PlaybackManager();
   const status = new PlaybackStatus(playback);
   const description = {
@@ -32,6 +32,7 @@ export function mockScene2D() {
     name: 'test',
     size: new Vector2(1920, 1080),
     resolutionScale: 1,
+    experimentalFeatures,
     timeEventsClass: ReadOnlyTimeEvents,
     playback: status,
   } as unknown as FullSceneDescription<ThreadGeneratorFactory<View2D>>;

@@ -1,7 +1,7 @@
 import {Vector2, createSignal, range} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
 import {Circle} from '../Circle';
-import {Node} from '../Node';
+import {Node, NodeProps} from '../Node';
 import {Rect, RectProps} from '../Rect';
 import {mockScene2D} from './mockScene2D';
 
@@ -145,4 +145,29 @@ describe('clone', () => {
 
     expect(clone.children()[0]).toMatchObject({snapshots: 1});
   });
+
+  class Labeled extends Node {
+    public readonly label = new Rect({});
+
+    public constructor(props: NodeProps) {
+      super(props);
+      this.addOwned(this.label);
+    }
+  }
+
+  it.each(['clone', 'snapshotClone', 'reactiveClone'] as const)(
+    'Clone a component that owns constructor-built children (%s)',
+    method => {
+      const template = new Labeled({children: <Circle />});
+      template.add(<Node />);
+      const clone = template[method]();
+
+      expect(clone.children()).toHaveLength(3);
+      expect(clone.childAs(0)).toBeInstanceOf(Circle);
+      expect(clone.childAs(1)).toBe(clone.label);
+      expect(clone.childAs(2)).toBeInstanceOf(Node);
+      expect(clone.label).not.toBe(template.label);
+      expect(template.childAs(1)).toBe(template.label);
+    },
+  );
 });

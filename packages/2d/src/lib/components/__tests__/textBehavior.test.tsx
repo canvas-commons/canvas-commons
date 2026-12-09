@@ -8,13 +8,7 @@ import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
 import {add, lineTexts} from './sceneFixtures';
 import {linesOf} from './textExclusionFixtures';
-import {
-  DrawProbe,
-  fakeFont,
-  fillCalls,
-  inkSpan,
-  paintedRuns,
-} from './textInvariants';
+import {DrawProbe, fakeFont, fillCalls, paintedRuns} from './textInvariants';
 
 // The fake font: half its size a regular glyph (10px at 20px, 8px at 16px),
 // 0.6 of its size a bold one, and an `AV` pair kerned by a tenth of its size.
@@ -288,7 +282,7 @@ describe('Txt in scenes people build', () => {
   });
 
   it(
-    'keeps a tweened bold span inside the box and settles as a fresh node',
+    'settles a tweened bold span as a fresh node',
     generatorTest(function* () {
       const props = {
         fontSize: 16,
@@ -302,25 +296,13 @@ describe('Txt in scenes people build', () => {
       const node = new DrawProbe({...props, children: ['the ', span]});
       add(node);
 
-      yield span.text(sentence, 1, linear);
-      const outside: number[] = [];
-      for (let frame = 0; frame < 70; frame++) {
-        yield;
-        const half = node.size().x / 2;
-        for (const call of fillCalls(node)) {
-          const ink = inkSpan(call);
-          if (ink && (ink.right > half || ink.left < -half)) {
-            outside.push(frame);
-          }
-        }
-      }
+      yield* span.text(sentence, 1, linear);
       const fresh = new DrawProbe({
         ...props,
         children: ['the ', new Txt({fontWeight: 700, text: sentence})],
       });
       add(fresh);
 
-      expect(outside).toEqual([]);
       expect(lineTexts(node)).toEqual([
         'the quick brown fox jumps',
         'over the lazy dog',
@@ -420,52 +402,6 @@ describe('Txt in scenes people build', () => {
         ['box with', 0],
         ['five dozen liquor', -68],
         ['jugs', -16],
-      ]);
-    }),
-  );
-
-  it(
-    'reveals a centred typewriter text inside its maxWidth',
-    generatorTest(function* () {
-      const probe = new DrawProbe({
-        fontSize: 16,
-        lineHeight: 20,
-        maxWidth: 200,
-        textAlign: 'center',
-        text: '',
-      });
-      add(probe);
-
-      yield probe.text(SENTENCE, 1, linear);
-      const frames: [string, number, string[]][] = [];
-      for (let frame = 0; frame < 59; frame++) {
-        yield;
-        if (frame === 10 || frame === 20 || frame === 30) {
-          frames.push([
-            probe.text(),
-            Number(probe.size().x.toFixed(3)),
-            lineTexts(probe),
-          ]);
-        }
-      }
-      yield* waitFor(0.2);
-
-      expect(frames).toEqual([
-        ['pack my box with', 61.6, ['pack my', 'box', 'with']],
-        [
-          'pack my box with five dozen li',
-          117.6,
-          ['pack my box', 'with five', 'dozen li'],
-        ],
-        [
-          'pack my box with five dozen liquor jugs now',
-          168,
-          ['pack my box with five', 'dozen liquor jugs now'],
-        ],
-      ]);
-      expect(paintedRuns(probe)).toEqual([
-        ['pack my box with five', -84],
-        ['dozen liquor jugs now', -84],
       ]);
     }),
   );

@@ -139,7 +139,7 @@ const Rows: Row[] = [
     name: 'textWrap pre keeps its widest word and its spaces',
     build: () => squeezed({text: '  ab  ', textWrap: 'pre'}),
     width: 20,
-    lines: ['  ', 'ab'],
+    lines: ['  ', 'ab  '],
   },
   {
     name: 'a declared minWidth wins over the content floor',

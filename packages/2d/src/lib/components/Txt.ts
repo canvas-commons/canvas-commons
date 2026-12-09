@@ -1,21 +1,23 @@
 import {
   BBox,
-  DEFAULT,
-  InterpolationFunction,
   SignalValue,
   SimpleSignal,
-  ThreadGenerator,
-  TimingFunction,
   Vector2,
-  all,
   clamp,
-  createSignal,
   isReactive,
-  threadable,
-  tween,
   unwrap,
   useLogger,
 } from '@canvas-commons/core';
+import {
+  ContentUnit,
+  EditDiffer,
+  TypedTransitions,
+  UnitKey,
+  createUnitKey,
+  editDiffer,
+  joinText,
+  restPose,
+} from '../content';
 import {
   CurveProfile,
   createCurveSampler,
@@ -24,25 +26,21 @@ import {
 import {getPathProfile} from '../curves/getPathProfile';
 import {Segment} from '../curves/Segment';
 import {computed, initial, nodeName, signal} from '../decorators';
-import {CanvasStyle, Gradient, Pattern} from '../partials';
+import {disposeComputed} from '../decorators/computed';
+import {CanvasStyle, Gradient, Pattern, TextAlign} from '../partials';
 import type {TextExclusion, TextShapeExclusion} from '../partials/types';
 import {useScene2D} from '../scenes/useScene2D';
 import {
   ADVANCE_SCALE_ERROR,
   AdvanceMeasurer,
   BrokenParagraph,
-  ContentRun,
   FIT_TOLERANCE,
   FontBox,
   OBJECT_MARKER,
   OverflowWrapMode,
   OwnerSpan,
-  PaintCall,
   ParagraphContent,
   ParagraphCursor,
-  ParagraphItems,
-  ParagraphMetrics,
-  ParagraphVerticalMetrics,
   PlacedLine,
   PlacedParagraph,
   PlacedPiece,
@@ -77,6 +75,7 @@ import {
 } from '../text';
 import {fontsVersion, is, requestFontLoad, resolveCanvasStyle} from '../utils';
 import {sharedMeasurementContext} from '../utils/measurement';
+import {sameKey} from '../utils/sameKey';
 import {MeasureMode} from '../utils/yoga';
 import {Circle} from './Circle';
 import {ContentFloors} from './contentFloors';
@@ -85,7 +84,45 @@ import {Layout} from './Layout';
 import {Node} from './Node';
 import {LayoutSettlers, SettledBoxes} from './settledLayout';
 import {Shape, ShapeProps} from './Shape';
+import {
+  DefaultTxtTransitions,
+  TxtPiece,
+  TxtPieces,
+  TxtTransitions,
+} from './txtContent';
+import {
+  PosedUnit,
+  TextStroke,
+  TxtEditPaint,
+  codePointEnd,
+  codePointStart,
+} from './TxtEditPaint';
+import {pointPose, txtBox} from './txtEditSteps';
+import {TxtFrameLayouts, TxtHost} from './TxtFrameLayouts';
+import {
+  TxtFont,
+  TxtInk,
+  TxtInline,
+  TxtObject,
+  TxtSpanStyle,
+  inlineRuns,
+  overrides,
+} from './txtInlines';
+import {
+  FontComponents,
+  RunTypeface,
+  TxtLayout,
+  TxtRun,
+  TxtRunStyle,
+} from './TxtLayout';
 import {TxtLeaf} from './TxtLeaf';
+import type {
+  OwnedParagraph,
+  PlaceRequest,
+  PlannedPaint,
+  RunPaint,
+} from './txtParagraph';
+import {TxtSignal, textOf, txtSignal} from './TxtSignal';
 import {ComponentChild, ComponentChildren} from './types';
 
 type TxtChildren = string | Node | (string | Node)[];
@@ -148,9 +185,36 @@ function resolvePathAnchor(align: PathAlign): number | null {
   }
 }
 
+/** Distance along the path where a run of `textWidth` begins. */
+function pathStartOf(
+  align: TextAlign,
+  rtl: boolean,
+  arcLength: number,
+  textWidth: number,
+): number {
+  const toEnd = arcLength - textWidth;
+  switch (align) {
+    case 'center':
+      return toEnd / 2;
+    case 'right':
+      return toEnd;
+    case 'left':
+      return 0;
+    case 'end':
+      return rtl ? 0 : toEnd;
+    case 'start':
+      return rtl ? toEnd : 0;
+    default:
+      // Justify is unsupported on a path and falls back to start.
+      return rtl ? toEnd : 0;
+  }
+}
+
 export interface TxtProps extends ShapeProps {
   children?: TxtChildren;
   text?: SignalValue<string>;
+  transitions?: SignalValue<Partial<TxtTransitions>>;
+  differ?: SignalValue<EditDiffer>;
   autoSize?: SignalValue<boolean>;
   wrapMode?: SignalValue<TxtWrapMode>;
   overflowWrap?: SignalValue<OverflowWrapMode>;
@@ -162,20 +226,6 @@ export interface TxtProps extends ShapeProps {
   pathSmoothness?: SignalValue<number>;
   pathSplit?: SignalValue<PathSplit>;
 }
-
-type FontComponents = {
-  style: string;
-  weight: number;
-  size: number;
-  family: string;
-};
-
-/** What a run measures with; no paint value may reach it. */
-type RunTypeface = {
-  font: string;
-  fontComponents: FontComponents;
-  letterSpacing: number;
-};
 
 type FragmentStyle = RunTypeface & {
   fill: CanvasStyle;
@@ -257,14 +307,6 @@ export type TextUnit = {
   indexInLine: number;
 };
 
-/** The endpoint layouts a stabilized text tween reads every frame. */
-type TextTweenPlan = {
-  from: LineBreakOffset[] | null;
-  to: LineBreakOffset[] | null;
-  fits: (line: string) => boolean;
-  sizes: [Vector2, Vector2];
-};
-
 /** One paint of a unit: a range of one piece, under one owner. */
 type UnitPart = {
   text: string;
@@ -285,6 +327,35 @@ type PlacedUnit = {
   parts: UnitPart[];
 };
 
+/** Where a glyph a run of `width` centered `center` along the path draws, or `null` where an open path does not reach. */
+type PathGlyphs = {
+  arcLength: number;
+  glyphAt: (
+    center: number,
+    width: number,
+    box: FontBox,
+  ) => {position: Vector2; angle: number} | null;
+};
+
+function orderedPair(a: number, b: number): [number, number] {
+  return a <= b ? [a, b] : [b, a];
+}
+
+/** A glyph or a word of a stroke, placed along the path by its center. */
+type PathGlyph = {
+  stroke: TextStroke;
+  text: string;
+  /** Arc distance of its center, the offset of the path included. */
+  center: number;
+  /** Half its width, before the pose scales it. */
+  half: number;
+  /** Where its pen stands from its center, before the pose scales it. */
+  shift: number;
+  /** The span across it a wipe leaves visible, from its center, or `null` for all of it. */
+  cut: [number, number] | null;
+  scale: number;
+};
+
 /** A painted stretch of one line: part of one piece, under one owner. */
 type PaintedSlice = {
   piece: PlacedPiece;
@@ -293,39 +364,7 @@ type PaintedSlice = {
   end: number;
 };
 
-/** A run's typeface and the node whose paint it takes, read at paint time. */
-type TxtRunStyle = RunTypeface & {node: Txt};
-type TxtRun = ContentRun<Layout | null, TxtRunStyle>;
 type TxtOwnerSpan = OwnerSpan<Layout | null, TxtRunStyle>;
-
-/** Everything one paragraph of text needs before a width is known. */
-type OwnedParagraph = {
-  content: ParagraphContent<Layout | null, TxtRunStyle>;
-  items: ParagraphItems;
-  metrics: readonly ParagraphMetrics[];
-  vertical: ParagraphVerticalMetrics;
-  /** Offsets a paint change begins at, which split a piece into paint calls. */
-  seams: readonly number[];
-  /** Breaks and placements of this paragraph, newest first. */
-  broken: {key: unknown[]; broken: BrokenParagraph}[];
-  placed: {
-    key: unknown[];
-    placed: PlacedParagraph;
-    paint: PlannedPaint[] | null;
-  }[];
-};
-
-/** A paint call, the owner span whose paint it takes, and its spacing. */
-type PlannedPaint = {call: PaintCall; owner: number; letterSpacing: string};
-
-/** An owner's paint as the canvas takes it: a colour is serialized once. */
-type RunPaint = {
-  fill: string | Gradient | Pattern;
-  stroke: string | Gradient | Pattern;
-  lineWidth: number;
-  strokeFirst: boolean;
-  opacity: number;
-};
 
 /** A paragraph autoSize prepared, and the fits read from it, newest first. */
 type Preparation = {
@@ -334,26 +373,8 @@ type Preparation = {
   fits: {key: unknown[]; size: number}[];
 };
 
-type PlaceRequest = {
-  maxWidth: number;
-  /** Whether the break pass may wrap, which a probe asks for on its own. */
-  textWrap: boolean;
-  blockWidth: number;
-  blockHeight: number;
-  textAlign: CanvasTextAlign | 'justify';
-  direction: TextDirection;
-  verticalAlign: 'top' | 'middle' | 'bottom';
-};
-
-type LineBreakOffset = {
-  /**
-   * Cut position in the text; content before it (including a terminating
-   * hard break) belongs to the line the cut ends.
-   */
-  offset: number;
-  /** True when the cut breaks a word at a soft hyphen and needs a visible '-'. */
-  hyphen: boolean;
-};
+/** How far a clip for part of a glyph run reaches above and below its baseline. */
+const ClipReach = 1e4;
 
 const LAYOUT_CACHE_SIZE = 6;
 
@@ -363,10 +384,11 @@ const LAYOUT_CACHE_SIZE = 6;
  */
 const EXCLUSION_HEIGHT_PASSES = 4;
 
-/** Untyped callers pass values a `string` signal cannot hold. */
-function textValue(value: string): string {
-  return value === null || value === undefined ? '' : String(value);
-}
+/** Pixels two measured widths may differ by and still count as the same width. */
+const MEASURED_WIDTH_TOLERANCE = 0.5;
+
+/** Recent measurements kept; older ones are for widths yoga no longer asks about. */
+const MEASURED_WIDTH_HISTORY = 4;
 
 /** The layout root whose yoga pass places `node`. */
 function layoutRootOf(node: Layout): Layout {
@@ -435,10 +457,6 @@ function ellipseOutline(size: Vector2): Vector2[] {
 /** Nested nodes already warned that their sizing props do nothing. */
 const WarnedSizing = new WeakSet<Txt>();
 
-function sameKey(a: readonly unknown[], b: readonly unknown[]): boolean {
-  return a.length === b.length && a.every((value, i) => value === b[i]);
-}
-
 /**
  * A paragraph of text. A nested `Txt` is a span of its root's paragraph.
  *
@@ -484,9 +502,85 @@ export class Txt extends Shape {
     return new Txt({...props, fontStyle: 'italic'});
   }
 
+  /**
+   * How every text node shows its edits, unless a node or an edit says
+   * otherwise.
+   */
+  public static defaultTransitions: TxtTransitions = DefaultTxtTransitions;
+
+  /** How every text node shows a whole-text tween, `text(value, time)`, unless a node says otherwise. */
+  public static defaultTweenTransitions: TxtTransitions = TypedTransitions;
+
+  /** How text nodes plan an edit that diffs, unless a node or an edit says otherwise. */
+  public static defaultDiffer: EditDiffer = editDiffer({minKeptWords: 3});
+
+  /**
+   * The text of this node and of its spans; edit offsets count UTF-16 units of this node's own text.
+   *
+   * @example
+   * ```ts
+   * yield* txt().text.replace([6, 11], 'there', 1);
+   * yield* txt().text.edit(1)`Hello ${replace('there', 'world')}!`;
+   * ```
+   */
   @initial('')
+  @txtSignal()
+  declare public readonly text: TxtSignal<this>;
+
+  /** How this node shows its edits, over {@link Txt.defaultTransitions}; see {@link Code.transitions}. */
+  @initial({})
   @signal()
-  declare public readonly text: SimpleSignal<string, this>;
+  declare public readonly transitions: SimpleSignal<
+    Partial<TxtTransitions>,
+    this
+  >;
+
+  /** How this node plans an edit that diffs; see {@link Code.differ}. */
+  @initial(() => Txt.defaultDiffer)
+  @signal()
+  declare public readonly differ: SimpleSignal<EditDiffer, this>;
+
+  /** @internal The transitions of a whole-text tween: the class tween transitions, under those of the root, under those of the node. */
+  public textTweenTransitions(): TxtTransitions {
+    return {
+      ...Txt.defaultTweenTransitions,
+      ...this.textRoot().transitions(),
+      ...this.transitions(),
+    };
+  }
+
+  /** The transitions this node uses, over the class defaults. */
+  @computed()
+  public resolvedTransitions(): TxtTransitions {
+    return {...Txt.defaultTransitions, ...this.transitions()};
+  }
+
+  /** @internal The root that lays out and paints this node's text. */
+  public textRoot(): Txt {
+    return this.rootTxt();
+  }
+
+  /** @internal The leaves of this node and its spans, in reading order. */
+  @computed()
+  public textLeaves(): TxtLeaf[] {
+    const leaves: TxtLeaf[] = [];
+    const walk = (node: Node) => {
+      for (const child of node.children()) {
+        if (child instanceof TxtLeaf) {
+          leaves.push(child);
+        } else if (child instanceof Txt) {
+          walk(child);
+        }
+      }
+    };
+    walk(this);
+    return leaves;
+  }
+
+  /** @internal Where the units of this root's text are laid out now, from the top left of its block. */
+  public layoutText(units: readonly ContentUnit<TxtPiece>[]): TxtLayout {
+    return this.frame.drawnText(units).block;
+  }
 
   /**
    * Automatically shrink the font to fit the configured `width` and `height`.
@@ -617,7 +711,8 @@ export class Txt extends Shape {
    * arc. `textAlign` anchors it. Reverse the path to flip the text onto the
    * other side (the tangent reverses, so glyphs read upside down along it).
    * Per-glyph rendering drops cross-glyph shaping — set {@link pathSplit} to
-   * `word` for scripts that need it.
+   * `word` for scripts that need it. The transforms of nested `Txt` nodes are
+   * ignored.
    *
    * Prefer smooth curves. Like SVG `<textPath>`, a sharp corner crowds glyphs on
    * the inside of the turn — each glyph orients to the chord across its advance,
@@ -699,6 +794,9 @@ export class Txt extends Shape {
   @signal()
   declare public readonly pathSplit: SimpleSignal<PathSplit, this>;
 
+  private readonly frame = new TxtFrameLayouts(this.host());
+  private readonly editPaint = new TxtEditPaint(this.host(), this.frame);
+
   protected getText(): string {
     return this.innerText();
   }
@@ -738,438 +836,46 @@ export class Txt extends Shape {
     }
   }
 
-  @threadable()
-  protected *tweenText(
-    value: SignalValue<string>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<string>,
-  ): ThreadGenerator {
-    const children = this.children();
-    if (children.length !== 1 || !(children[0] instanceof TxtLeaf)) {
-      this.text.save();
-    }
-
-    const leaf = this.childAs<TxtLeaf>(0);
-    if (!leaf) return;
-
-    const oldWrap = this.textWrap.context.raw();
-    const desiredWidth = this.width.context.getter();
-    const desiredMaxWidth = this.maxWidth.context.getter();
-    const containerWidth =
-      desiredWidth !== null && typeof desiredWidth !== 'number';
-    let wrapWidth: number | null =
-      typeof desiredWidth === 'number'
-        ? desiredWidth
-        : desiredWidth === null && typeof desiredMaxWidth === 'number'
-          ? desiredMaxWidth
-          : null;
-    if (wrapWidth === null && containerWidth && this.textWrap() !== false) {
-      const computedWidth = this.layoutSize().x;
-      if (Number.isFinite(computedWidth)) {
-        wrapWidth = computedWidth;
-      }
-    }
-    const keepWrap = this.textWrap() !== false && wrapWidth !== null;
-    if (!keepWrap) {
-      this.textWrap(false);
-    }
-
-    const oldText = leaf.text.context.raw();
-    const fromText = leaf.text();
-    const oldSizeRaw = this.size.context.raw();
-
-    leaf.text(value);
-    const toText = leaf.text();
-    leaf.text(oldText ?? DEFAULT);
-
-    // Both endpoint layouts are measured ahead, so the in-flight string can
-    // reuse their line breaks instead of re-wrapping every frame. A path
-    // never wraps, surrogate pairs would desync the code-unit offsets from
-    // textLerp's code-point composition, and lineBreakOffsets bails on
-    // layouts whose offsets cannot be mapped back to the raw text.
-    const surrogates = /[\uD800-\uDFFF]/;
-    const stable =
-      keepWrap &&
-      wrapWidth !== null &&
-      !this.textPath() &&
-      !surrogates.test(fromText) &&
-      !surrogates.test(toText);
-
-    /** Both endpoints, read at the metrics, box and fonts of right now. */
-    const measurePlan = (): TextTweenPlan => {
-      const saved = leaf.text.context.raw();
-      const forced = this.forcedBreaksOnly();
-      this.forcedBreaksOnly(false);
-      this.size(oldSizeRaw);
-
-      const measure = (text: string) => {
-        leaf.text(text);
-        return {
-          breaks:
-            stable && wrapWidth !== null
-              ? this.lineBreakOffsets(text, wrapWidth)
-              : null,
-          size: new Vector2(this.size()),
-        };
-      };
-      const from = measure(fromText);
-      const to = measure(toText);
-      const fits =
-        from.breaks !== null && to.breaks !== null && wrapWidth !== null
-          ? this.lineFitsSegment(wrapWidth)
-          : () => true;
-
-      leaf.text(saved ?? DEFAULT);
-      this.forcedBreaksOnly(forced);
-      // An endpoint with no text of its own keeps the box of the other one.
-      if (from.size.y === 0) {
-        from.size.y = to.size.y;
-      } else if (to.size.y === 0) {
-        to.size.y = from.size.y;
-      }
-      return {
-        from: from.breaks,
-        to: to.breaks,
-        fits,
-        sizes: [from.size, to.size],
-      };
-    };
-
-    const planKey = () => [
-      fontsVersion(),
-      textLocaleVersion(),
-      wrapWidth,
-      this.canvasFont(),
-      this.letterSpacing(),
-      this.lineHeight(),
-    ];
-    let key = planKey();
-    let plan = measurePlan();
-    const stabilized = plan.from !== null && plan.to !== null;
-
-    /** The plan of the current state, measured again when that state moves. */
-    const currentPlan = (): TextTweenPlan => {
-      const next = planKey();
-      if (!sameKey(key, next)) {
-        key = next;
-        plan = measurePlan();
-      }
-      return plan;
-    };
-
-    let planDropped = false;
-    /** Give up the measured breaks and the endpoint sizes. */
-    const dropPlan = () => {
-      if (planDropped) return;
-      planDropped = true;
-      this.forcedBreaksOnly(false);
-      this.size(oldSizeRaw);
-    };
-
-    let interpolate: InterpolationFunction<string> = interpolationFunction;
-    let lastRaw: string | null = null;
-    if (stabilized) {
-      interpolate = (from, to, t) => {
-        const raw = interpolationFunction(from, to, t);
-        lastRaw = raw;
-        // A reactive tween target is re-resolved every frame; the measurements
-        // above only describe the original endpoints, and the plan cannot be
-        // picked back up once a change has dropped it.
-        if (planDropped || from !== fromText || to !== toText) {
-          dropPlan();
-          return raw;
-        }
-        const live = currentPlan();
-        if (live.from === null || live.to === null) return raw;
-        return Txt.stabilizeBreaks(
-          raw,
-          from,
-          to,
-          live.from,
-          live.to,
-          live.fits,
-        );
-      };
-    }
-
-    this.lockLayout();
-    if (stabilized) {
-      this.forcedBreaksOnly(true);
-    }
-
-    let completed = false;
-    try {
-      yield* all(
-        tween(time, t => {
-          if (planDropped) return;
-          const progress = timingFunction(t);
-          const [from, to] = currentPlan().sizes;
-          const size = Vector2.lerp(from, to, progress);
-          // A wrapped percent width stays container-driven, so only the
-          // height animates; otherwise the box lerps between text sizes.
-          if (keepWrap && containerWidth) {
-            this.height(size.y);
-          } else {
-            this.size(size);
-          }
-        }),
-        leaf.text(value, time, timingFunction, interpolate),
-      );
-
-      this.children.context.setter(value);
-      completed = true;
-    } finally {
-      // Don't leave tweens in a broken state
-      if (!completed && lastRaw !== null) {
-        leaf.text(lastRaw);
-      }
-      dropPlan();
-      this.releaseLayout();
-      this.textWrap(oldWrap ?? DEFAULT);
-    }
-  }
-
   protected getLayout(): boolean {
     return true;
   }
 
-  /** Offset in the normalized paragraph text a break cursor points at. */
-  private static cursorOffset(
-    items: ParagraphItems,
-    text: string,
-    cursor: ParagraphCursor,
-  ): number {
-    if (cursor.segmentIndex >= items.kinds.length) return text.length;
-    const start = items.sourceStarts[cursor.segmentIndex];
-    if (cursor.graphemeIndex <= 0) return start;
-    const inside = text.slice(start, items.sourceEnds[cursor.segmentIndex]);
-    const boundaries = segment(inside, 'grapheme');
-    return cursor.graphemeIndex >= boundaries.length
-      ? items.sourceEnds[cursor.segmentIndex]
-      : start + boundaries[cursor.graphemeIndex].index;
-  }
-
-  private lineBreakOffsets(
-    source: string,
-    maxWidth: number,
-  ): LineBreakOffset[] | null {
-    const paragraph = this.paragraph();
-    if (!paragraph || paragraph.content.ownerSpans.length !== 1) return null;
-    if (paragraph.content.objects.length > 0) return null;
-    const text = paragraph.content.text;
-
-    const hyphenated = this.hyphenate() !== null;
-    if (hyphenated) {
-      if (text.replaceAll(SOFT_HYPHEN, '') !== source) return null;
-    } else if (text !== source) {
-      return null;
-    }
-
-    const placed = this.naturalPlacement(maxWidth);
-    if (!placed) return null;
-    const breaks: LineBreakOffset[] = [];
-    for (let i = 0; i < placed.lines.length - 1; i++) {
-      const cursor = placed.lines[i].end;
-      let offset = Txt.cursorOffset(paragraph.items, text, cursor);
-      const hyphen =
-        cursor.graphemeIndex === 0 &&
-        cursor.segmentIndex > 0 &&
-        paragraph.items.kinds[cursor.segmentIndex - 1] === 'soft-hyphen';
-      if (hyphenated) {
-        let shyCount = 0;
-        for (let j = 0; j < offset; j++) {
-          if (text[j] === SOFT_HYPHEN) shyCount++;
-        }
-        offset -= shyCount;
-      }
-      breaks.push({offset, hyphen});
-    }
-    return breaks;
-  }
-
-  /** Whether a placed line still fits the layout's free segment. */
-  private lineFitsSegment(wrapWidth: number): (line: string) => boolean {
-    const paragraph = this.paragraph();
-    const metrics = paragraph?.metrics[0];
-    if (!paragraph || !metrics) return () => true;
-
-    const placed = this.naturalPlacement(wrapWidth);
-    let available = wrapWidth;
-    for (const line of placed?.lines ?? []) {
-      const {left, right} = line.segment;
-      if (Number.isFinite(right)) available = Math.min(available, right - left);
-    }
-
-    const run = Txt.ownerSpanAt(paragraph.content.ownerSpans, 0).paint;
-    const measured = new Map<string, number>();
-    return line => {
-      const text = line.trimEnd();
-      let width = measured.get(text);
-      if (width === undefined) {
-        width = this.paintedExtentOf(text, run, metrics);
-        measured.set(text, width);
-      }
-      return width <= available + FIT_TOLERANCE;
+  /** What the frame layouts and the edit paint read from this root. */
+  private host(): TxtHost {
+    return {
+      content: () => this.text.context.content(),
+      units: () => this.text.context.units(),
+      transitions: () => this.resolvedTransitions(),
+      paragraph: () => this.paragraph(),
+      placement: () => this.placement(),
+      blockOrigin: () => this.blockOrigin(),
+      pathStart: () => this.pathStart(),
+      effectiveScale: () => this.effectiveScale(),
+      fontSize: () => this.fontSize(),
+      fitBox: () => this.fitBox(),
+      drawnBox: () => super.computedSize().sub(this.paddingTotal()),
+      scaleWithText: (units, box) => this.scaleWithText(units, box),
+      paragraphWithScale: (scale, units) =>
+        this.paragraphWithScale(scale, units),
+      placeWith: (paragraph, request) => this.placeWith(paragraph, request),
+      placeRequest: () => this.placeRequest(),
+      naturalRequest: () => this.naturalRequest(),
+      layoutWrapWidth: () => this.layoutWrapWidth(),
+      spanPivots: (paragraph, placed, origin) =>
+        this.pivotsOf(this.extentsOf(paragraph, placed, origin)),
+      breakAt: (paragraph, maxWidth) => this.breakAt(paragraph, maxWidth),
+      paintPlan: () => this.paintPlan(),
+      plannedPaints: (paragraph, placed, seams) =>
+        Txt.plannedPaints(paragraph, placed, seams),
+      runPaints: () => this.runPaints(),
+      runPaintOf: node => this.runPaintOf(node),
     };
   }
 
-  /** Right edge the paint calls of one unwrapped line reach. */
-  private paintedExtentOf(
-    text: string,
-    run: TxtRunStyle,
-    metrics: ParagraphMetrics,
-  ): number {
-    const content = buildParagraphContent(
-      [{kind: 'text', owner: null, paint: run, metrics, text}],
-      'pre-wrap',
-    );
-    const mixed = prepareMixedParagraph(
-      content,
-      {whiteSpace: 'pre-wrap', wordBreak: this.wordBreak(), metrics},
-      canvasParagraphMeasurer,
-    );
-    const owned = mixed.preparations.map(one => one.metrics);
-    const vertical = readVerticalMetrics(
-      mixed.items,
-      owned,
-      this.lineHeight(),
-      canvasParagraphMeasurer,
-    );
-    const placed = placeParagraph(
-      mixed.items,
-      breakParagraph(mixed.items, {
-        maxWidth: Number.POSITIVE_INFINITY,
-        textWrap: false,
-        overflowWrap: this.overflowWrap(),
-        exclusions: [],
-        vertical,
-        inkFit: true,
-      }),
-      {
-        text: content.text,
-        metrics: owned,
-        vertical,
-        textAlign: 'left',
-        direction: 'ltr',
-        verticalAlign: 'top',
-        blockWidth: Number.POSITIVE_INFINITY,
-        blockHeight: 0,
-        measurer: canvasParagraphMeasurer,
-      },
-    );
-    let right = 0;
-    for (const call of paintCalls(mixed.items, placed, owned, [])) {
-      right = Math.max(right, call.anchor.penX + call.anchor.advance);
-    }
-    return right;
-  }
-
-  private static commonPrefixLength(a: string, b: string): number {
-    let length = 0;
-    const max = Math.min(a.length, b.length);
-    while (length < max && a[length] === b[length]) {
-      length++;
-    }
-    return length;
-  }
-
-  /** The owner's last break at or before `offset`, or 0 when it has none. */
-  private static lastBreakBefore(
-    breaks: readonly LineBreakOffset[],
-    offset: number,
-  ): number {
-    let last = 0;
-    for (const brk of breaks) {
-      if (brk.offset > offset) break;
-      last = brk.offset;
-    }
-    return last;
-  }
-
-  /** The owner's first break after `start` and at or before `end`, if any. */
-  private static firstBreakWithin(
-    breaks: readonly LineBreakOffset[],
-    start: number,
-    end: number,
-  ): LineBreakOffset | null {
-    for (const brk of breaks) {
-      if (brk.offset > start) {
-        return brk.offset <= end ? brk : null;
-      }
-    }
-    return null;
-  }
-
-  private static stabilizeBreaks(
-    text: string,
-    source: string,
-    target: string,
-    fromBreaks: LineBreakOffset[],
-    toBreaks: LineBreakOffset[],
-    fits: (line: string) => boolean,
-  ): string {
-    const length = text.length;
-    const typedTo = Txt.commonPrefixLength(text, target);
-    const typedFrom = Txt.commonPrefixLength(text, source);
-    const headIsTarget = typedTo >= typedFrom;
-    const headEnd = Math.min(headIsTarget ? typedTo : typedFrom, length);
-    const headBreaks = headIsTarget ? toBreaks : fromBreaks;
-    const tailBreaks = headIsTarget ? fromBreaks : toBreaks;
-    const tailEnd = Math.min(
-      Math.max(headEnd, headIsTarget ? source.length : target.length),
-      length,
-    );
-
-    const pieces = [
-      {breaks: headBreaks, start: 0, end: headEnd},
-      {breaks: tailBreaks, start: headEnd, end: tailEnd},
-      {breaks: headBreaks, start: tailEnd, end: length},
-    ].filter(piece => piece.end > piece.start);
-
-    const merged: LineBreakOffset[] = [];
-    let lineStart = 0;
-    pieces.forEach((piece, index) => {
-      if (
-        index > 0 &&
-        Txt.lastBreakBefore(piece.breaks, piece.start) > lineStart
-      ) {
-        const lineBreak = Txt.firstBreakWithin(
-          piece.breaks,
-          piece.start,
-          piece.end,
-        );
-        const joined =
-          text.slice(lineStart, lineBreak?.offset ?? piece.end) +
-          (lineBreak?.hyphen ? '-' : '');
-        if (!fits(joined)) {
-          merged.push({offset: piece.start, hyphen: false});
-          lineStart = piece.start;
-        }
-      }
-      for (const brk of piece.breaks) {
-        if (brk.offset > piece.start && brk.offset <= piece.end) {
-          merged.push(brk);
-          lineStart = brk.offset;
-        }
-      }
-    });
-
-    let result = '';
-    let prev = 0;
-    for (const brk of merged) {
-      if (brk.offset <= prev || brk.offset >= text.length) {
-        continue;
-      }
-      const slice = text.slice(prev, brk.offset);
-      result += brk.hyphen
-        ? slice + '-\n'
-        : slice.endsWith('\n')
-          ? slice
-          : slice + '\n';
-      prev = brk.offset;
-    }
-    return result + text.slice(prev);
+  public override dispose() {
+    super.dispose();
+    disposeComputed(this.frame);
+    disposeComputed(this.editPaint);
   }
 
   public constructor({children, text, ...props}: TxtProps) {
@@ -1205,6 +911,19 @@ export class Txt extends Shape {
     return false;
   }
 
+  /** A nested Txt transforms about its laid-out box, at its `anchor`. */
+  @computed()
+  public override localToParent(): DOMMatrix {
+    const matrix = super.localToParent();
+    const pivot = this.parentTxt() && this.drawnPivot();
+    if (!pivot) return matrix;
+    const shift = this.size().mul(this.anchor()).scale(0.5).sub(pivot);
+    return new DOMMatrix()
+      .translateSelf(pivot.x, pivot.y)
+      .multiplySelf(matrix)
+      .translateSelf(shift.x, shift.y);
+  }
+
   private lastMeasureKey: unknown[] | null = null;
   /** The widths the latest yoga measurements returned, newest first, with the width each wrapped at. */
   private readonly measuredWidths: {width: number; maxWidth: number}[] = [];
@@ -1219,7 +938,7 @@ export class Txt extends Shape {
     if (this.parentTxt()) return;
     // Yoga caches measure-func results until the node is marked dirty, so a
     // change to any measurement input has to bust the cache.
-    const key = this.paragraphLayoutKey();
+    const key = [...this.paragraphLayoutKey(), ...this.textBoxKey()];
     const last = this.lastMeasureKey;
     if (
       !last ||
@@ -1237,13 +956,13 @@ export class Txt extends Shape {
 
   @computed()
   protected innerText(): string {
-    const children = this.childrenAs<Txt | TxtLeaf>();
-    let text = '';
-    for (const child of children) {
-      text += textValue(child.text());
-    }
-
-    return text;
+    return this.children()
+      .map(child =>
+        child instanceof Txt || child instanceof TxtLeaf
+          ? textOf(child.text())
+          : '',
+      )
+      .join('');
   }
 
   @computed()
@@ -1276,19 +995,26 @@ export class Txt extends Shape {
    */
   @computed()
   public effectiveFontSize(): number {
-    const box = this.fitBox();
-    if (!box) return this.fontSize();
-    this.readSettledPass();
-    return this.fitFontSize(box.x, box.y);
+    return this.fontSizeWithText();
   }
 
-  /** The box {@link autoSize} fits the text to, or `null` when it does not. */
+  /** {@link effectiveFontSize} for the text of `units`. */
+  private fontSizeWithText(
+    units?: readonly ContentUnit<TxtPiece>[],
+    box = this.fitBox(),
+  ): number {
+    if (!box) return this.fontSize();
+    this.readSettledPass();
+    return this.fitSizeWithText(box.x, box.y, units);
+  }
+
+  /** The box inside the padding {@link autoSize} fits the text to, or `null` when it does not. */
   private fitBox(): Vector2 | null {
     if (this.parentTxt() || this.pathProfile() || !this.autoSize()) return null;
     const width = this.width.context.getter();
     const height = this.height.context.getter();
     if (typeof width !== 'number' || typeof height !== 'number') return null;
-    return new Vector2(width, height);
+    return new Vector2(width, height).sub(this.paddingTotal());
   }
 
   /** How much every font size of the tree is scaled by {@link autoSize}. */
@@ -1297,18 +1023,29 @@ export class Txt extends Shape {
     return this.scaleOf(this.effectiveFontSize());
   }
 
+  /** {@link effectiveScale} for the text of `units`, fit to `box`. */
+  private scaleWithText(
+    units: readonly ContentUnit<TxtPiece>[],
+    box: Vector2,
+  ): number {
+    return this.scaleOf(this.fontSizeWithText(units, box));
+  }
+
   /** How much a root size of `size` scales every font size of the tree. */
   private scaleOf(size: number): number {
     const raw = this.fontSize();
     return raw > 0 ? size / raw : 1;
   }
 
-  private static runStyleOf(owner: Txt, scale: number): TxtRunStyle {
+  private runStyleOf(
+    owner: Txt,
+    scale: number,
+    leaf: TxtLeaf | null,
+  ): TxtRunStyle {
+    const {letterSpacing, ...unscaled} = this.fontOf(owner);
     const fontComponents: FontComponents = {
-      style: owner.fontStyle(),
-      weight: owner.fontWeight(),
-      size: owner.fontSize() * scale,
-      family: owner.fontFamily(),
+      ...unscaled,
+      size: unscaled.size * scale,
     };
     const font = buildCanvasFontString(
       fontComponents.style,
@@ -1319,10 +1056,60 @@ export class Txt extends Shape {
     requestFontLoad(font);
     return {
       node: owner,
+      leaf,
       font,
       fontComponents,
-      letterSpacing: owner.letterSpacing() * scale,
+      letterSpacing: letterSpacing * scale,
     };
+  }
+
+  /** The style a span that left the tree was drawn with, or `null` while it is under this root. */
+  private spanStyleOf(owner: Txt): TxtSpanStyle | null {
+    const root = this.rootTxt();
+    if (owner.rootTxt() === root) return null;
+    const entries = root.text.context.edits.left();
+    for (let i = entries.length - 1; i >= 0; i--) {
+      const style = entries[i].spans.get(owner);
+      if (style) return style;
+    }
+    return null;
+  }
+
+  private fontOf(owner: Txt): TxtFont {
+    const left = this.spanStyleOf(owner);
+    const node = left?.base ?? owner;
+    return {
+      style: node.fontStyle(),
+      weight: node.fontWeight(),
+      size: node.fontSize(),
+      family: node.fontFamily(),
+      letterSpacing: node.letterSpacing(),
+      ...left?.font,
+    };
+  }
+
+  /** The ink of `owner`, with its opacity relative to this node. */
+  private inkOf(owner: Txt): TxtInk & {opacity: number} {
+    const left = this.spanStyleOf(owner);
+    const node = left?.base ?? owner;
+    return {
+      fill: node.fill(),
+      stroke: node.stroke(),
+      lineWidth: node.lineWidth(),
+      strokeFirst: node.strokeFirst(),
+      ...left?.ink,
+      opacity: this.relativeOpacity(node) * (left?.opacity ?? 1),
+    };
+  }
+
+  /** {@link relativeMatrix} of `owner`, also after it left the tree. */
+  private matrixOf(owner: Txt): DOMMatrix | null {
+    const left = this.spanStyleOf(owner);
+    if (!left) return this.relativeMatrix(owner);
+    const matrix = (this.relativeMatrix(left.base) ?? new DOMMatrix()).multiply(
+      left.matrix,
+    );
+    return matrix.isIdentity ? null : matrix;
   }
 
   /** Opacity of a run's owner relative to this one, which paints them all. */
@@ -1338,62 +1125,68 @@ export class Txt extends Shape {
     return value;
   }
 
+  /** The transform of `owner` against this node, or `null` if it adds none. */
+  private relativeMatrix(owner: Txt): DOMMatrix | null {
+    let matrix = new DOMMatrix();
+    let node: Txt | null = owner;
+    while (node !== null && node !== this) {
+      matrix = node.localToParent().multiply(matrix);
+      node = node.parentTxt();
+    }
+    return node === null || matrix.isIdentity ? null : matrix;
+  }
+
   /** The full style of a run: its typeface and its owner's paint. */
   private styleOf(run: TxtRunStyle): FragmentStyle {
-    const {node} = run;
+    const {fill, stroke, lineWidth, strokeFirst, opacity} = this.inkOf(
+      run.node,
+    );
     return {
       font: run.font,
       fontComponents: run.fontComponents,
       letterSpacing: run.letterSpacing,
-      fill: node.fill(),
-      stroke: node.stroke(),
-      lineWidth: node.lineWidth(),
-      strokeFirst: node.strokeFirst(),
-      opacity: this.relativeOpacity(node),
+      fill,
+      stroke,
+      lineWidth,
+      strokeFirst,
+      opacity,
     };
   }
 
   /** Every styled run this block paints, in reading order. */
-  private runsWithScale(scale: number): TxtRun[] {
+  private runsWithScale(
+    scale: number,
+    units = this.text.context.units(),
+  ): TxtRun[] {
     // Neither a finished web font load nor a locale change has a signal of
     // its own, and both change what this collects.
     fontsVersion();
     textLocaleVersion();
     const onPath = this.textPath() !== null;
+    const dropped = this.droppedObjects();
     const runs: TxtRun[] = [];
-
-    const collect = (node: Node, owner: Txt) => {
-      if (node instanceof TxtLeaf) {
-        const style = Txt.runStyleOf(owner, scale);
-        const source = textValue(node.text());
-        // A path forces a single line, so newlines collapse to spaces.
-        const raw = onPath ? source.replace(/\n/g, ' ') : source;
+    for (const run of this.inlineRunsOf(units)) {
+      if (run.kind === 'leaf') {
+        const style = this.runStyleOf(run.owner, scale, run.node);
         runs.push({
           kind: 'text',
           owner: null,
           paint: style,
           metrics: {font: style.font, letterSpacing: style.letterSpacing},
-          text: raw,
+          // A path forces a single line, so newlines collapse to spaces.
+          text: onPath ? run.text.replace(/\n/g, ' ') : run.text,
         });
-      } else if (node instanceof Txt && node !== this) {
-        for (const child of node.children()) {
-          collect(child, node);
-        }
-      } else if (node instanceof Layout) {
-        const style = Txt.runStyleOf(owner, scale);
+      } else if (!dropped.has(run.node)) {
+        const style = this.runStyleOf(run.owner, scale, null);
         runs.push({
           kind: 'object',
-          owner: node,
+          owner: run.node,
           paint: style,
           metrics: {font: style.font, letterSpacing: style.letterSpacing},
-          width: node.size.x(),
-          height: node.size.y(),
+          width: run.node.size.x(),
+          height: run.node.size.y(),
         });
       }
-    };
-
-    for (const child of this.children()) {
-      collect(child, this);
     }
 
     const hyphenate = this.hyphenate();
@@ -1451,9 +1244,12 @@ export class Txt extends Shape {
     return wrap === false ? 'normal' : 'pre-line';
   }
 
-  private paragraphWithScale(scale: number): OwnedParagraph | null {
+  private paragraphWithScale(
+    scale: number,
+    units?: readonly ContentUnit<TxtPiece>[],
+  ): OwnedParagraph | null {
     if (!this.measurementContext()) return null;
-    const runs = this.runsWithScale(scale);
+    const runs = this.runsWithScale(scale, units);
     return runs.length === 0 ? null : this.paragraphOfRuns(runs);
   }
 
@@ -1467,6 +1263,7 @@ export class Txt extends Shape {
     );
     const metrics = mixed.preparations.map(one => one.metrics);
     return {
+      runs,
       content,
       items: mixed.items,
       metrics,
@@ -1777,7 +1574,8 @@ export class Txt extends Shape {
     exclusions: readonly TextExclusion[],
     size: Vector2,
   ): TextShapeExclusion[] {
-    const half = size.scale(0.5);
+    const {top, right, bottom, left} = this.padding();
+    const half = size.sub(new Vector2(left - right, top - bottom)).scale(0.5);
     const toBlock = (point: Vector2) => point.add(half);
     const resolved: TextShapeExclusion[] = [];
 
@@ -1819,11 +1617,17 @@ export class Txt extends Shape {
     paragraph: OwnedParagraph,
     maxWidth: number,
     textWrap = this.textWrap() !== false,
+    forcedLineEnds: readonly ParagraphCursor[] = [],
   ): BrokenParagraph {
     const exclusions = this.readableExclusions();
     const key: unknown[] = [
       maxWidth,
       textWrap,
+      forcedLineEnds
+        .map(
+          ({segmentIndex, graphemeIndex}) => `${segmentIndex}:${graphemeIndex}`,
+        )
+        .join(),
       this.wrapMode(),
       this.overflowWrap(),
       this.textAlign() === 'justify',
@@ -1842,8 +1646,14 @@ export class Txt extends Shape {
     }
 
     const broken = converge
-      ? this.breakConverged(paragraph, maxWidth, exclusions, textWrap)
-      : this.breakAround(paragraph, maxWidth, [], textWrap);
+      ? this.breakConverged(
+          paragraph,
+          maxWidth,
+          exclusions,
+          textWrap,
+          forcedLineEnds,
+        )
+      : this.breakAround(paragraph, maxWidth, [], textWrap, forcedLineEnds);
     paragraph.broken.unshift({key, broken});
     paragraph.broken.length = Math.min(
       paragraph.broken.length,
@@ -1857,6 +1667,7 @@ export class Txt extends Shape {
     maxWidth: number,
     exclusions: readonly TextShapeExclusion[],
     textWrap: boolean,
+    forcedLineEnds: readonly ParagraphCursor[],
   ): BrokenParagraph {
     const overflowWrap = this.overflowWrap();
     if (this.wrapMode() === 'knuth-plass' && Number.isFinite(maxWidth)) {
@@ -1868,6 +1679,7 @@ export class Txt extends Shape {
         exclusions,
         vertical: paragraph.vertical,
         inkFit: true,
+        forcedLineEnds,
       });
     }
     return breakParagraph(paragraph.items, {
@@ -1877,6 +1689,7 @@ export class Txt extends Shape {
       exclusions,
       vertical: paragraph.vertical,
       inkFit: true,
+      forcedLineEnds,
     });
   }
 
@@ -1886,6 +1699,7 @@ export class Txt extends Shape {
     maxWidth: number,
     exclusions: readonly TextExclusion[],
     textWrap: boolean,
+    forcedLineEnds: readonly ParagraphCursor[],
   ): BrokenParagraph {
     const declaredHeight = this.height.context.getter();
     const declaredMin = this.minHeight.context.getter();
@@ -1897,6 +1711,7 @@ export class Txt extends Shape {
         maxWidth,
         this.blockExclusions(exclusions, new Vector2(maxWidth, at)),
         textWrap,
+        forcedLineEnds,
       );
 
     if (typeof declaredHeight === 'number') {
@@ -1947,7 +1762,12 @@ export class Txt extends Shape {
   ): PlacedParagraph | null {
     if (!paragraph) return null;
 
-    const broken = this.breakAt(paragraph, request.maxWidth, request.textWrap);
+    const broken = this.breakAt(
+      paragraph,
+      request.maxWidth,
+      request.textWrap,
+      request.forcedLineEnds,
+    );
     const aligned = Txt.resolvedAlign(request.textAlign, request.direction);
     // A leading-edge line ignores the block width, and a top-aligned block
     // ignores its height, so the node size and the paint share one placement.
@@ -1973,6 +1793,7 @@ export class Txt extends Shape {
       blockWidth: request.blockWidth,
       blockHeight: request.blockHeight,
       measurer: canvasParagraphMeasurer,
+      keepEndSpaces: this.textWrap() === 'pre',
     });
     paragraph.placed.unshift({key, placed, paint: null});
     paragraph.placed.length = Math.min(
@@ -1997,14 +1818,23 @@ export class Txt extends Shape {
     textWrap: boolean,
   ): PlacedParagraph | null {
     return this.placeWith(this.passParagraph(), {
+      ...this.naturalRequest(),
       maxWidth,
       textWrap,
+    });
+  }
+
+  /** A request for the natural size, with no alignment applied. */
+  private naturalRequest(): PlaceRequest {
+    return {
+      maxWidth: Number.POSITIVE_INFINITY,
+      textWrap: this.textWrap() !== false,
       blockWidth: Number.POSITIVE_INFINITY,
       blockHeight: 0,
       textAlign: 'left',
       direction: 'ltr',
       verticalAlign: 'top',
-    });
+    };
   }
 
   private textDirectionValue(): TextDirection {
@@ -2017,8 +1847,19 @@ export class Txt extends Shape {
    */
   @computed()
   private placement(): PlacedParagraph | null {
-    const {x: blockWidth, y: blockHeight} = this.size();
-    return this.placeWith(this.paragraph(), {
+    return this.placeWith(this.drawnParagraph(), this.placeRequest());
+  }
+
+  /** {@link paragraph} at the scale the frame draws, which a layout transition of {@link autoSize} changes. */
+  @computed()
+  private drawnParagraph(): OwnedParagraph | null {
+    return this.frame.paragraphOf(this.text.context.units());
+  }
+
+  /** A request for the placement against the node's own box. */
+  private placeRequest(): PlaceRequest {
+    const {x: blockWidth, y: blockHeight} = this.blockSize();
+    return {
       maxWidth: this.effectiveMaxWidth(),
       textWrap: this.textWrap() !== false,
       blockWidth,
@@ -2026,7 +1867,7 @@ export class Txt extends Shape {
       textAlign: this.textAlign(),
       direction: this.textDirectionValue(),
       verticalAlign: this.verticalAlign(),
-    });
+    };
   }
 
   protected positionedLines(): readonly PlacedLine[] {
@@ -2052,10 +1893,16 @@ export class Txt extends Shape {
     paragraph: OwnedParagraph,
     text: string,
     start: number,
+    hyphen = false,
   ): number {
     const spans = paragraph.content.ownerSpans;
-    // Whitespace has no ink of its own; it takes the ink of the run ahead.
-    const at = text.trim() === '' ? start + text.length : start;
+    // Whitespace has no ink of its own; it takes the ink of the run ahead. A
+    // hyphen takes the ink of the run it ends.
+    const at = hyphen
+      ? start - 1
+      : text.trim() === ''
+        ? start + text.length
+        : start;
     return Txt.ownerIndexAt(spans, Math.min(at, spans[spans.length - 1].start));
   }
 
@@ -2308,35 +2155,55 @@ export class Txt extends Shape {
     return new BBox(minX, minY, maxX - minX, maxY - minY);
   }
 
-  /** Set in a stabilized tween so a materialized hyphen is not re-broken. */
-  private readonly forcedBreaksOnly = createSignal(false);
+  /** The motion key of the point this node turns about inside its root. */
+  private readonly pivotKey = createUnitKey();
 
-  /**
-   * Effective wrap constraint when no explicit yoga measurement is in play
-   * (e.g. for `draw()` and `textLines()`).
-   */
+  /** The width the text wraps at in the box drawn now, a layout transition included. */
   @computed()
   protected effectiveMaxWidth(): number {
+    return this.wrapWidthOf(this.drawnWidth());
+  }
+
+  /** The width yoga measures the text at, inside the padding. */
+  private layoutWrapWidth(): number {
+    return this.wrapWidthOf(this.layoutSize().x);
+  }
+
+  /** The width the text wraps at in a box `boxWidth` wide. */
+  private wrapWidthOf(boxWidth: number): number {
     if (this.pathProfile() || this.textWrap() === false) {
       return Number.POSITIVE_INFINITY;
     }
-    // Exclusions still need the finite width: their per-band x offsets are
-    // carved from it, so forced-break layouts keep flowing around them.
-    if (this.forcedBreaksOnly() && this.exclusions().length === 0) {
-      return Number.POSITIVE_INFINITY;
-    }
-    const desiredWidth = this.width.context.getter();
-    if (typeof desiredWidth === 'number') {
-      return desiredWidth;
-    }
-    // Flex/percent Txts have no numeric width; wrap at the drawn one.
-    const width = this.computedSize().x;
-    if (!Number.isFinite(width)) return Number.POSITIVE_INFINITY;
+    const width = boxWidth - this.paddingTotal().x;
     // A box that shrinks to its text is narrower than the width it wrapped at.
     const measured = this.measuredWidths.find(
-      one => Math.abs(one.width - width) < 0.5 && one.maxWidth >= width,
+      one =>
+        Math.abs(one.width - width) < MEASURED_WIDTH_TOLERANCE &&
+        one.maxWidth >= width,
     );
     return measured?.maxWidth ?? width;
+  }
+
+  /** The width of the box drawn now, a layout transition included. */
+  private drawnWidth(): number {
+    return super.computedSize().x;
+  }
+
+  /** The padding of each axis, which only a root lays its text inside. */
+  private paddingTotal(): Vector2 {
+    const {top, right, bottom, left} = this.padding();
+    return new Vector2(left + right, top + bottom);
+  }
+
+  /** The top left of the box the text is laid out in, in this node's space. */
+  private blockOrigin(): Vector2 {
+    const {top, left} = this.padding();
+    return this.size().scale(-0.5).add(new Vector2(left, top));
+  }
+
+  /** The size of the box the text is laid out in. */
+  private blockSize(): Vector2 {
+    return this.size().sub(this.paddingTotal());
   }
 
   @computed()
@@ -2362,10 +2229,41 @@ export class Txt extends Shape {
     const placed = this.placeNaturally(effectiveMax, this.textWrap() !== false);
     this.measuredExclusionKey = this.exclusionKey();
     if (!placed) return {width: 0, height: 0};
-    const measured = widthMode === MeasureMode.Exactly ? width : placed.width;
+    const box = this.textBox(
+      new Vector2(placed.width, placed.height),
+      effectiveMax,
+    );
+    const measured = widthMode === MeasureMode.Exactly ? width : box.x;
     this.measuredWidths.unshift({width: measured, maxWidth: effectiveMax});
-    this.measuredWidths.length = Math.min(this.measuredWidths.length, 4);
-    return {width: measured, height: placed.height};
+    this.measuredWidths.length = Math.min(
+      this.measuredWidths.length,
+      MEASURED_WIDTH_HISTORY,
+    );
+    return {width: measured, height: box.y};
+  }
+
+  /** The box the text edits in flight draw, from the box it measures when it wraps at `maxWidth`. */
+  private textBox(measured: Vector2, maxWidth: number): Vector2 {
+    const typed = this.editPaint.typedText();
+    if (typed && !typed.appends) {
+      return this.editPaint.typedSize(typed, maxWidth);
+    }
+    return txtBox(
+      this.text.context.content().edits,
+      this.resolvedTransitions(),
+      measured,
+      units => this.frame.naturalText(units, maxWidth),
+    );
+  }
+
+  /** What the box of the text edits in flight depends on. */
+  private textBoxKey(): unknown[] {
+    return [
+      this.editPaint.typedText()?.units,
+      ...this.text.context
+        .content()
+        .edits.flatMap(edit => [edit, edit.progress()]),
+    ];
   }
 
   /** Mark this node dirty when its exclusion geometry has moved. */
@@ -2443,22 +2341,221 @@ export class Txt extends Shape {
     return this.parentTxt()?.rootTxt() ?? this;
   }
 
+  /** @internal The inline objects of this node and its spans. */
+  public inlineObjects(): Layout[] {
+    return this.children().flatMap(child =>
+      child instanceof Txt
+        ? child.inlineObjects()
+        : child instanceof Layout
+          ? [child]
+          : [],
+    );
+  }
+
+  /** @internal The leaves and inline objects of this node and its spans, in reading order. */
+  @computed()
+  public inlines(): TxtInline[] {
+    const inlines: TxtInline[] = [];
+    const walk = (owner: Txt) => {
+      for (const node of owner.children()) {
+        if (node instanceof TxtLeaf) inlines.push({kind: 'leaf', node, owner});
+        else if (node instanceof Txt) walk(node);
+        else if (node instanceof Layout) {
+          inlines.push({kind: 'object', node, owner});
+        }
+      }
+    };
+    walk(this);
+    return inlines;
+  }
+
+  /** {@link inlineRuns} of `units`, with what the edits in flight keep of what left the tree. */
+  private inlineRunsOf(units: readonly ContentUnit<TxtPiece>[]) {
+    const left = this.parentTxt() ? [] : this.text.context.edits.left();
+    return inlineRuns(units, this.inlines(), left);
+  }
+
+  /** @internal What each span under this node sets over it, as it is drawn now. */
+  public spanStyles(): Map<Txt, TxtSpanStyle> {
+    const styles = new Map<Txt, TxtSpanStyle>();
+    const walk = (node: Txt, outer: TxtSpanStyle) => {
+      for (const span of node.children()) {
+        if (!(span instanceof Txt)) continue;
+        const style: TxtSpanStyle = {
+          base: this,
+          font: {
+            ...outer.font,
+            ...overrides<TxtFont>({
+              style: span.fontStyle,
+              weight: span.fontWeight,
+              size: span.fontSize,
+              family: span.fontFamily,
+              letterSpacing: span.letterSpacing,
+            }),
+          },
+          ink: {
+            ...outer.ink,
+            ...overrides<TxtInk>({
+              fill: span.fill,
+              stroke: span.stroke,
+              lineWidth: span.lineWidth,
+              strokeFirst: span.strokeFirst,
+            }),
+          },
+          opacity: outer.opacity * span.opacity(),
+          matrix: outer.matrix.multiply(span.localToParent()),
+        };
+        styles.set(span, style);
+        walk(span, style);
+      }
+    };
+    walk(this, {
+      base: this,
+      font: {},
+      ink: {},
+      opacity: 1,
+      matrix: new DOMMatrix(),
+    });
+    return styles;
+  }
+
+  /** The inline objects of `entries` that left the tree, with the `Txt` each sat in. */
+  private objectsLeft(entries = this.text.context.edits.left()): TxtObject[] {
+    const live = new Set<Node>(this.inlineObjects());
+    const left = new Map<Node, TxtObject>();
+    for (const {inlines} of entries) {
+      for (const inline of inlines) {
+        if (inline.kind === 'object' && !live.has(inline.node)) {
+          left.set(inline.node, inline);
+        }
+      }
+    }
+    return [...left.values()];
+  }
+
+  /** The offset in the text of `units` before which each inline object sits. */
+  private objectSlots(
+    units: readonly ContentUnit<TxtPiece>[],
+  ): Map<Node, number> {
+    const slots = new Map<Node, number>();
+    for (const run of this.inlineRunsOf(units)) {
+      if (run.kind === 'object') slots.set(run.node, run.at);
+    }
+    return slots;
+  }
+
+  /** The inline objects before removed text a typed edit has erased. */
+  @computed()
+  private droppedObjects(): ReadonlySet<Node> {
+    const motion = this.editPaint.typedSteps();
+    const transitions = this.resolvedTransitions();
+    const dropped = new Set<Node>();
+    motion?.steps.forEach(({edit, shape}, step) => {
+      const removed = this.objectsLeft(
+        this.text.context.edits
+          .left()
+          .filter(left => left.progress === edit.progress),
+      );
+      const layout = {...transitions, ...edit.call}.layout;
+      if (removed.length === 0 || layout?.(shape) !== 'typed') return;
+      const slots = this.objectSlots(edit.source);
+      const source = joinText(TxtPieces, edit.source);
+      for (const {node: object} of removed) {
+        const slot = slots.get(object);
+        if (slot === undefined) continue;
+        for (const ghost of motion.removed) {
+          const {key} = ghost;
+          const {role, before} = ghost.trip;
+          if (ghost.step !== step || role !== 'leaving' || !before) continue;
+          if (slot < before.from || slot >= before.to) continue;
+          const {first, last, opacity} = this.editPaint.typedShown(
+            key,
+            source.slice(before.from, before.to),
+          );
+          const at = slot - before.from;
+          if (opacity <= 0 || at < first || at >= last) dropped.add(object);
+        }
+      }
+    });
+    return dropped;
+  }
+
+  /** The pose of each inline object an edit moves: the moves of the unit that holds its slot. */
+  @computed()
+  private objectPoses(): ReadonlyMap<Node, PosedUnit> {
+    const poses = new Map<Node, PosedUnit>();
+    if (!this.frame.drawnSteps()) return poses;
+    for (const [object, slot] of this.objectSlots(this.text.context.units())) {
+      const posed = this.editPaint.slotPose(slot);
+      if (posed) poses.set(object, posed);
+    }
+    return poses;
+  }
+
+  protected override drawChildren(context: CanvasRenderingContext2D) {
+    const root = this.rootTxt();
+    const dropped = root.droppedObjects();
+    const poses = root.objectPoses();
+    for (const child of this.sortedChildren()) {
+      if (dropped.has(child)) continue;
+      const posed = poses.get(child);
+      if (posed) Txt.drawPosed(context, child, posed, child.position());
+      else child.render(context);
+    }
+    if (root !== this) return;
+    for (const {node, owner} of this.objectsLeft()) {
+      if (dropped.has(node)) continue;
+      const matrix = this.matrixOf(owner);
+      context.save();
+      if (matrix) {
+        const {a, b, c, d, e, f} = matrix;
+        context.transform(a, b, c, d, e, f);
+      }
+      context.globalAlpha *= this.inkOf(owner).opacity;
+      Txt.drawPosed(
+        context,
+        node,
+        poses.get(node) ?? {rest: Vector2.zero, pose: restPose(Vector2.zero)},
+        this.inlinePositionOf(node),
+      );
+      context.restore();
+    }
+  }
+
+  /** Draw `child` as if it sat at `at`, moved from `rest` to `pose`. */
+  private static drawPosed(
+    context: CanvasRenderingContext2D,
+    child: Node,
+    {rest, pose}: PosedUnit,
+    at: Vector2,
+  ) {
+    if (pose.opacity <= 0) return;
+    const to = pose.position.add(at.sub(rest).scale(pose.scale));
+    const drawn = child.position();
+    context.save();
+    context.globalAlpha *= pose.opacity;
+    context.translate(to.x, to.y);
+    context.scale(pose.scale, pose.scale);
+    context.translate(-drawn.x, -drawn.y);
+    child.render(context);
+    context.restore();
+  }
+
   /** Position of an inline child, from its laid-out slot in the root. */
   protected inlinePositionOf(child: Layout): Vector2 {
     const root = this.rootTxt();
-    const paragraph = root.paragraph();
+    const typed = root.editPaint.typedLayout();
+    const paragraph = typed ? typed.paragraph : root.drawnParagraph();
     if (!paragraph) return Vector2.zero;
     const object = paragraph.content.objects.find(one => one.owner === child);
     if (!object) return Vector2.zero;
 
-    const {x: width, y: height} = root.size();
-    for (const line of root.positionedLines()) {
+    const origin = root.blockOrigin();
+    const lines = typed ? (typed.placed?.lines ?? []) : root.positionedLines();
+    for (const line of lines) {
       for (const piece of line.pieces) {
         if (piece.sourceStart !== object.at) continue;
-        return new Vector2(
-          width / -2 + piece.center,
-          height / -2 + line.middle,
-        );
+        return origin.add(new Vector2(piece.center, line.middle));
       }
     }
     return Vector2.zero;
@@ -2470,42 +2567,71 @@ export class Txt extends Shape {
    */
   @computed()
   private paintPlan(): PlannedPaint[] {
-    const paragraph = this.paragraph();
+    const paragraph = this.drawnParagraph();
     const placed = this.placement();
     if (!paragraph || !placed) return [];
-    const build = () =>
-      paintCalls(
-        paragraph.items,
-        placed,
-        paragraph.metrics,
-        paragraph.seams,
-      ).map(call => ({
-        call,
-        owner: Txt.paintOwnerOf(paragraph, call.anchor.text, call.start),
-        letterSpacing: `${call.anchor.metrics.letterSpacing}px`,
-      }));
+    const build = () => Txt.plannedPaints(paragraph, placed, []);
     const entry = paragraph.placed.find(one => one.placed === placed);
     if (!entry) return build();
     entry.paint ??= build();
     return entry.paint;
   }
 
+  /** The paint calls of `placed`, cut at `seams` too. */
+  private static plannedPaints(
+    paragraph: OwnedParagraph,
+    placed: PlacedParagraph,
+    seams: readonly number[],
+  ): PlannedPaint[] {
+    const cuts = [...new Set([...paragraph.seams, ...seams])].sort(
+      (a, b) => a - b,
+    );
+    return paintCalls(paragraph.items, placed, paragraph.metrics, cuts).map(
+      call => ({
+        call,
+        owner: Txt.paintOwnerOf(
+          paragraph,
+          call.anchor.text,
+          call.start,
+          call.hyphen,
+        ),
+        letterSpacing: `${call.anchor.metrics.letterSpacing}px`,
+        box: Txt.fontBoxOf(paragraph, call.piece),
+      }),
+    );
+  }
+
   /** The paint of every owner span, indexed as the paint plan reads it. */
   @computed()
   private runPaints(): RunPaint[] {
     const spans = this.paragraph()?.content.ownerSpans ?? [];
-    return spans.map(({paint: {node}}) => ({
-      fill: Txt.inkOf(node.fill()),
-      stroke: Txt.inkOf(node.stroke()),
-      lineWidth: node.lineWidth(),
-      strokeFirst: node.strokeFirst(),
-      opacity: this.relativeOpacity(node),
-    }));
+    return spans.map(({paint: {node}}) => this.runPaintOf(node));
   }
 
-  private static inkOf(style: CanvasStyle): string | Gradient | Pattern {
+  private runPaintOf(node: Txt): RunPaint {
+    const {fill, stroke, lineWidth, strokeFirst, opacity} = this.inkOf(node);
+    return {
+      fill: Txt.serializedInk(fill),
+      stroke: Txt.serializedInk(stroke),
+      lineWidth,
+      strokeFirst,
+      opacity,
+      matrix: this.matrixOf(node),
+    };
+  }
+
+  private static serializedInk(
+    style: CanvasStyle,
+  ): string | Gradient | Pattern {
     if (style instanceof Gradient || style instanceof Pattern) return style;
     return style === null ? '' : style.serialize();
+  }
+
+  private static resolveInk(
+    ink: string | Gradient | Pattern,
+    context: CanvasRenderingContext2D,
+  ) {
+    return typeof ink === 'string' ? ink : resolveCanvasStyle(ink, context);
   }
 
   protected override applyText(context: CanvasRenderingContext2D) {
@@ -2525,21 +2651,16 @@ export class Txt extends Shape {
     this.requestFontUpdate();
     const profile = this.pathProfile();
     if (profile) {
-      this.drawAlongPath(context, profile);
+      this.drawStrokesAlongPath(context, profile);
       this.drawChildren(context);
       return;
     }
 
-    const plan = this.paintPlan();
-    if (plan.length === 0) {
+    const strokes = this.editPaint.strokes();
+    if (strokes.length === 0) {
       this.drawChildren(context);
       return;
     }
-    const paints = this.runPaints();
-
-    const {width, height} = this.size();
-    const originX = width / -2;
-    const originY = height / -2;
 
     context.save();
     this.applyStyle(context);
@@ -2547,7 +2668,7 @@ export class Txt extends Shape {
     context.textBaseline = 'alphabetic';
     const alpha = context.globalAlpha;
     const resolve = (ink: string | Gradient | Pattern) =>
-      typeof ink === 'string' ? ink : resolveCanvasStyle(ink, context);
+      Txt.resolveInk(ink, context);
     // A canvas parses a font or a colour on each set, so an unchanged value
     // is not set again.
     let font: string | null = null;
@@ -2557,21 +2678,27 @@ export class Txt extends Shape {
     let stroke: ReturnType<typeof resolve> | null = null;
     let lineWidth: number | null = null;
 
-    for (const {call, owner, letterSpacing} of plan) {
-      const style = paints[owner];
-      const x = originX + call.anchor.penX;
-      const y = originY + call.line.baseline;
-
-      if (font !== call.anchor.metrics.font) {
-        font = call.anchor.metrics.font;
+    for (const {
+      text,
+      pen,
+      font: callFont,
+      letterSpacing,
+      style,
+      pose,
+      range,
+      edge,
+    } of strokes) {
+      if (font !== callFont) {
+        font = callFont;
         context.font = font;
       }
       if (spacing !== letterSpacing) {
         spacing = letterSpacing;
         context.letterSpacing = spacing;
       }
-      if (opacity !== style.opacity) {
-        opacity = style.opacity;
+      const shown = style.opacity * (pose?.opacity ?? 1);
+      if (opacity !== shown) {
+        opacity = shown;
         context.globalAlpha = alpha * opacity;
       }
       const nextFill = resolve(style.fill);
@@ -2589,40 +2716,68 @@ export class Txt extends Shape {
         context.lineWidth = lineWidth;
       }
 
-      if (style.lineWidth <= 0) {
-        context.fillText(call.anchor.text, x, y);
-      } else if (style.strokeFirst) {
-        context.strokeText(call.anchor.text, x, y);
-        context.fillText(call.anchor.text, x, y);
-      } else {
-        context.fillText(call.anchor.text, x, y);
-        context.strokeText(call.anchor.text, x, y);
+      const [start, end] = range ?? [0, text.length];
+      const first = codePointStart(text, Math.floor(start));
+      const last = codePointEnd(text, Math.ceil(end));
+      if (last <= first) continue;
+      const whole = first === 0 && last === text.length;
+      const shownText = whole ? text : text.slice(first, last);
+      const {matrix} = style;
+      let {x, y} = pen;
+      if (matrix) {
+        context.save();
+        context.transform(
+          matrix.a,
+          matrix.b,
+          matrix.c,
+          matrix.d,
+          matrix.e,
+          matrix.f,
+        );
       }
+      const scaled = pose !== null && pose.scale !== 1;
+      if (scaled) {
+        context.save();
+        context.translate(x, y);
+        context.scale(pose.scale, pose.scale);
+        x = 0;
+        y = 0;
+      }
+      const clipped = start % 1 !== 0 || end % 1 !== 0;
+      if (clipped) {
+        const [left, right] = [edge(start), edge(end)].sort((a, b) => a - b);
+        context.save();
+        context.beginPath();
+        context.rect(x + left, y - ClipReach, right - left, 2 * ClipReach);
+        context.clip();
+      }
+      if (!whole) x += Math.min(edge(first), edge(last));
+      if (style.lineWidth <= 0) {
+        context.fillText(shownText, x, y);
+      } else if (style.strokeFirst) {
+        context.strokeText(shownText, x, y);
+        context.fillText(shownText, x, y);
+      } else {
+        context.fillText(shownText, x, y);
+        context.strokeText(shownText, x, y);
+      }
+      if (clipped) context.restore();
+      if (scaled) context.restore();
+      if (matrix) context.restore();
     }
 
     context.restore();
     this.drawChildren(context);
   }
 
-  /** Distance along the path where the run begins. */
-  private pathAlignBase(arcLength: number, textWidth: number): number {
+  /** Where a run of a given width starts along the path, or `null` with no path. */
+  @computed()
+  protected pathStart(): ((textWidth: number) => number) | null {
+    if (!this.pathProfile()) return null;
+    const arcLength = this.pathArcLength();
+    const align = this.textAlign();
     const rtl = this.textDirection() === 'rtl';
-    const toEnd = arcLength - textWidth;
-    switch (this.textAlign()) {
-      case 'center':
-        return toEnd / 2;
-      case 'right':
-        return toEnd;
-      case 'left':
-        return 0;
-      case 'end':
-        return rtl ? 0 : toEnd;
-      case 'start':
-        return rtl ? toEnd : 0;
-      default:
-        // Justify is unsupported on a path and falls back to start.
-        return rtl ? toEnd : 0;
-    }
+    return textWidth => pathStartOf(align, rtl, arcLength, textWidth);
   }
 
   /** Build the `pathAlign: 'smooth'` offset by arc distance. */
@@ -2680,21 +2835,13 @@ export class Txt extends Shape {
     };
   }
 
-  private drawAlongPath(
-    context: CanvasRenderingContext2D,
-    profile: CurveProfile,
-  ) {
+  /** Places glyphs along a path. */
+  private pathGlyphs(profile: CurveProfile): PathGlyphs | null {
     const scale = this.pathScale();
     const arcLength = profile.arcLength * scale;
-    if (arcLength <= 0 || profile.segments.length === 0) {
-      return;
-    }
+    if (arcLength <= 0 || profile.segments.length === 0) return null;
 
     const matrix = this.pathTransform();
-    const lines = this.positionedLines();
-    const blockWidth = this.size().x;
-    const alignBase = this.pathAlignBase(arcLength, this.textLayout().width);
-    const offset = this.pathOffset();
     const sample = createCurveSampler(profile);
     const closed = isClosedProfile(profile);
     const wrap = (distance: number) =>
@@ -2713,95 +2860,152 @@ export class Txt extends Shape {
       return (ascent - descent) / 2 - (anchor * (ascent + descent)) / 2;
     };
 
+    return {
+      arcLength,
+      glyphAt: (rawCenter, width, box) => {
+        // Clip overflow rather than letting the sampler clamp glyphs onto the ends.
+        if (!closed && (rawCenter < 0 || rawCenter > arcLength)) return null;
+        const center = closed ? wrap(rawCenter) : rawCenter;
+        // A unit wider than the loop is capped so its chord cannot point backward.
+        const half = closed ? Math.min(width / 2, arcLength / 2) : width / 2;
+        const dStart = closed
+          ? wrap(center - half)
+          : clamp(0, arcLength, center - half);
+        const dEnd = closed
+          ? wrap(center + half)
+          : clamp(0, arcLength, center + half);
+
+        const startSample = sample(dStart / scale);
+        const midPoint = sample(center / scale);
+        const endSample = sample(dEnd / scale);
+        const startRaw = startSample.position.transformAsPoint(matrix);
+        const midRaw = midPoint.position.transformAsPoint(matrix);
+        const endRaw = endSample.position.transformAsPoint(matrix);
+
+        // Displace along the raw chord's perpendicular: the chord stays
+        // continuous across a sharp vertex (the tangent doesn't), so a glyph
+        // sliding through a corner doesn't pop.
+        const rawChord = endRaw.sub(startRaw);
+        const rawLength = rawChord.magnitude;
+        const up =
+          rawLength > 0
+            ? new Vector2(-rawChord.y / rawLength, rawChord.x / rawLength)
+            : Vector2.zero;
+
+        // Orient by the chord between the displaced points, so a ramping `smooth`
+        // offset tilts glyphs to follow it (a constant offset stays parallel). The
+        // offset rides the position, so the glyph paints at y = 0.
+        const offsetFor = (distance: number) =>
+          glyphBaseline(
+            box,
+            smoothAnchorAt ? smoothAnchorAt(distance) : staticAnchor,
+          );
+        const startP = startRaw.add(up.scale(offsetFor(dStart)));
+        const position = midRaw.add(up.scale(offsetFor(center)));
+        const endP = endRaw.add(up.scale(offsetFor(dEnd)));
+
+        const chord = endP.sub(startP);
+        const angle =
+          chord.magnitude > 0.001
+            ? chord.radians
+            : midPoint.normal.flipped.perpendicular.transform(matrix).radians;
+        return {position, angle};
+      },
+    };
+  }
+
+  /** Paints the edit strokes along the path, a glyph or a word at a time, each turned to the chord it spans. */
+  private drawStrokesAlongPath(
+    context: CanvasRenderingContext2D,
+    profile: CurveProfile,
+  ) {
+    const path = this.pathGlyphs(profile);
+    if (!path) return;
+    const offset = this.pathOffset();
+    const granularity = this.pathSplit();
+    const glyphs: PathGlyph[] = [];
+    for (const stroke of this.editPaint.strokes()) {
+      const {text, pen, pose, range, edge, origin} = stroke;
+      const [shownFrom, shownTo] = range ?? [0, text.length];
+      const scale = pose?.scale ?? 1;
+      for (const {segment: part, index} of segment(text, granularity)) {
+        if (scale <= 0 || (granularity === 'word' && part.trim() === '')) {
+          continue;
+        }
+        const end = index + part.length;
+        if (end <= shownFrom || index >= shownTo) continue;
+        const [left, right] = orderedPair(edge(index), edge(end));
+        const middle = (left + right) / 2;
+        const covered = shownFrom <= index && shownTo >= end;
+        const cut = covered
+          ? null
+          : orderedPair(
+              edge(Math.max(shownFrom, index)) - middle,
+              edge(Math.min(shownTo, end)) - middle,
+            );
+        glyphs.push({
+          stroke,
+          text: part,
+          center: pen.x + scale * middle + offset,
+          half: (right - left) / 2,
+          shift: origin(index, end) - middle,
+          cut,
+          scale,
+        });
+      }
+    }
+    // The curve sampler restarts on a smaller distance.
+    glyphs.sort((a, b) => a.center - b.center);
+
     context.save();
     this.applyStyle(context);
     this.applyText(context);
     context.textBaseline = 'alphabetic';
     const alpha = context.globalAlpha;
-
-    for (const {unit, box, parts} of this.walkUnits(this.pathSplit(), true)) {
-      // `unit.x` is aligned against the node's box; the run is aligned again
-      // along the arc, so measure the unit from its own line's left edge.
-      const lineLeft = (lines[unit.lineIndex]?.left ?? 0) - blockWidth / 2;
-      const rawCenter = unit.x - lineLeft + alignBase + offset;
-      // Clip overflow rather than letting the sampler clamp glyphs onto the ends.
-      if (!closed && (rawCenter < 0 || rawCenter > arcLength)) {
-        continue;
-      }
-      const center = closed ? wrap(rawCenter) : rawCenter;
-      // A unit wider than the loop is capped so its chord cannot point backward.
-      const half = closed
-        ? Math.min(unit.width / 2, arcLength / 2)
-        : unit.width / 2;
-      const dStart = closed
-        ? wrap(center - half)
-        : clamp(0, arcLength, center - half);
-      const dEnd = closed
-        ? wrap(center + half)
-        : clamp(0, arcLength, center + half);
-
-      // Sample in increasing order so the sampler's cursor moves forward.
-      const startSample = sample(dStart / scale);
-      const midPoint = sample(center / scale);
-      const endSample = sample(dEnd / scale);
-      const startRaw = startSample.position.transformAsPoint(matrix);
-      const midRaw = midPoint.position.transformAsPoint(matrix);
-      const endRaw = endSample.position.transformAsPoint(matrix);
-
-      // Displace along the raw chord's perpendicular: the chord stays
-      // continuous across a sharp vertex (the tangent doesn't), so a glyph
-      // sliding through a corner doesn't pop.
-      const rawChord = endRaw.sub(startRaw);
-      const rawLength = rawChord.magnitude;
-      const up =
-        rawLength > 0
-          ? new Vector2(-rawChord.y / rawLength, rawChord.x / rawLength)
-          : Vector2.zero;
-
-      // Orient by the chord between the displaced points, so a ramping `smooth`
-      // offset tilts glyphs to follow it (a constant offset stays parallel). The
-      // offset rides the position, so the glyph paints at y = 0.
-      const offsetFor = (distance: number) =>
-        glyphBaseline(
-          box,
-          smoothAnchorAt ? smoothAnchorAt(distance) : staticAnchor,
-        );
-      const startP = startRaw.add(up.scale(offsetFor(dStart)));
-      const position = midRaw.add(up.scale(offsetFor(center)));
-      const endP = endRaw.add(up.scale(offsetFor(dEnd)));
-
-      const chord = endP.sub(startP);
-      const angle =
-        chord.magnitude > 0.001
-          ? chord.radians
-          : midPoint.normal.flipped.perpendicular.transform(matrix).radians;
-
+    for (const {stroke, text, center, half, shift, cut, scale} of glyphs) {
+      const placed = path.glyphAt(center, 2 * scale * half, stroke.box);
+      if (!placed) continue;
+      const {style, pose} = stroke;
       context.save();
-      context.translate(position.x, position.y);
-      context.rotate(angle);
-      for (const {text, run, penOffset} of parts) {
-        const style = this.styleOf(run);
-        context.font = style.font;
-        context.letterSpacing = `${style.letterSpacing}px`;
-        context.globalAlpha = alpha * style.opacity;
-        context.fillStyle = resolveCanvasStyle(style.fill, context);
-        context.strokeStyle = resolveCanvasStyle(style.stroke, context);
-        context.lineWidth = style.lineWidth;
-
-        if (style.lineWidth <= 0) {
-          context.fillText(text, penOffset, 0);
-        } else if (style.strokeFirst) {
-          context.strokeText(text, penOffset, 0);
-          context.fillText(text, penOffset, 0);
-        } else {
-          context.fillText(text, penOffset, 0);
-          context.strokeText(text, penOffset, 0);
-        }
+      context.translate(placed.position.x, placed.position.y);
+      context.rotate(placed.angle);
+      if (scale !== 1) context.scale(scale, scale);
+      context.font = stroke.font;
+      context.letterSpacing = stroke.letterSpacing;
+      context.globalAlpha = alpha * style.opacity * (pose?.opacity ?? 1);
+      context.fillStyle = Txt.resolveInk(style.fill, context);
+      context.strokeStyle = Txt.resolveInk(style.stroke, context);
+      context.lineWidth = style.lineWidth;
+      const x = shift;
+      const y = stroke.pen.y / scale;
+      if (cut) {
+        context.beginPath();
+        context.rect(cut[0], y - ClipReach, cut[1] - cut[0], 2 * ClipReach);
+        context.clip();
+      }
+      if (style.lineWidth <= 0) {
+        context.fillText(text, x, y);
+      } else if (style.strokeFirst) {
+        context.strokeText(text, x, y);
+        context.fillText(text, x, y);
+      } else {
+        context.fillText(text, x, y);
+        context.strokeText(text, x, y);
       }
       context.restore();
     }
-
     context.restore();
+  }
+
+  public override drawOverlay(
+    context: CanvasRenderingContext2D,
+    matrix: DOMMatrix,
+  ) {
+    const center = this.parentTxt() ? this.ownedExtent()?.center : null;
+    super.drawOverlay(
+      context,
+      center ? matrix.translate(center.x, center.y) : matrix,
+    );
   }
 
   protected override getCacheBBox(): BBox {
@@ -2818,7 +3022,7 @@ export class Txt extends Shape {
     }
 
     const box = this.parentTxt()
-      ? this.ownedTextBox()
+      ? (this.ownedExtent() ?? new BBox())
       : BBox.fromSizeCentered(this.computedSize());
     // Pad vertically for glyphs that overshoot the line box.
     return box.expand([0, this.fontSize() * 0.5]).expand(stroke);
@@ -2830,45 +3034,40 @@ export class Txt extends Shape {
 
   @computed()
   protected override computedSize(): Vector2 {
-    if (!this.parentTxt()) return super.computedSize();
+    if (!this.parentTxt()) return this.rootSize();
     this.warnIgnoredSizing();
-    const extent = this.ownedExtent();
-    if (!extent) return Vector2.zero;
-    // Translation does not change a size, and the anchor's depends on it.
-    const linear = new DOMMatrix()
-      .rotateSelf(0, 0, this.rotation())
-      .scaleSelf(this.scale.x(), this.scale.y())
-      .skewXSelf(this.skew.x())
-      .skewYSelf(this.skew.y());
-    return this.inOwnSpace(extent, linear).size;
+    return this.ownedExtent()?.size ?? Vector2.zero;
   }
 
-  /** {@link ownedExtent} in this node's space. */
-  @computed()
-  private ownedTextBox(): BBox {
-    const extent = this.ownedExtent();
-    return extent ? this.inOwnSpace(extent, this.localToParent()) : new BBox();
-  }
-
-  /** A box in the root's space, in this node's space when `own` places it. */
-  private inOwnSpace(box: BBox, own: DOMMatrix): BBox {
-    const toRoot = this.toRoot(own);
-    if (toRoot.isIdentity) return box;
-    return BBox.fromPoints(...box.transformCorners(toRoot.inverse()));
-  }
-
-  /** The matrix to the root's space, with `own` as this node's part. */
-  private toRoot(own: DOMMatrix): DOMMatrix {
-    const root = this.rootTxt();
-    let matrix = own;
-    for (
-      let node = this.parentTxt();
-      node && node !== root;
-      node = node.parentTxt()
+  /** The box drawn now: in a layout transition, as tall as the text it wraps at the drawn width, unless the height is set. */
+  private rootSize(): Vector2 {
+    const drawn = super.computedSize();
+    if (
+      drawn.x === this.layoutSize().x ||
+      this.pathProfile() ||
+      this.desiredSize().y !== null
     ) {
-      matrix = node.localToParent().multiply(matrix);
+      return drawn;
     }
-    return matrix;
+    const maxWidth = this.effectiveMaxWidth();
+    const placed = this.placeNaturally(maxWidth, this.textWrap() !== false);
+    if (!placed) return drawn;
+    const box = this.textBox(
+      new Vector2(placed.width, placed.height),
+      maxWidth,
+    );
+    return new Vector2(drawn.x, box.y + this.paddingTotal().y);
+  }
+
+  /** The position drawn now, which keeps the top of the box {@link rootSize} gives where the layout transition draws it. */
+  @computed()
+  public override computedPosition(): Vector2 {
+    const position = super.computedPosition();
+    if (this.parentTxt()) return position;
+    const grown = this.computedSize().y - super.computedSize().y;
+    if (grown === 0) return position;
+    const shift = new Vector2(0, (grown / 2) * (1 + this.anchor.y()));
+    return position.add(shift.transform(this.scalingRotationMatrix()));
   }
 
   /** Warn once when a sizing prop is set on this nested node. */
@@ -2918,25 +3117,13 @@ export class Txt extends Shape {
     );
   }
 
-  /** Where this nested node's origin sits in its root's space. */
-  private offsetInRoot(): Vector2 {
-    const {a, b, c, d, e, f} = this.toRoot(this.localToParent());
-    if (a !== 1 || b !== 0 || c !== 0 || d !== 1) {
-      throw new Error(
-        `A text query of ${this.key} cannot map the root's layout into it: ` +
-          'it is rotated, scaled or skewed against its root Txt.',
-      );
-    }
-    return new Vector2(e, f);
-  }
-
   /** This nested node's owned lines, from its {@link ownedExtent}. */
   private ownedLayout(): TextLayoutResult {
     const root = this.rootTxt();
-    const paragraph = root.paragraph();
+    const paragraph = root.drawnParagraph();
     const extent = this.ownedExtent();
     if (!paragraph || !extent) return Txt.emptyLayout;
-    const corner = extent.position.add(root.size().scale(0.5));
+    const corner = extent.position.sub(root.blockOrigin());
     return {
       lines: this.ownedLines().map(line => ({
         fragments: this.fragmentsOf(paragraph, line).map(fragment => ({
@@ -2956,7 +3143,6 @@ export class Txt extends Shape {
   private unitsRoot(): Txt {
     const root = this.rootTxt();
     root.assertExclusionsIndependent();
-    if (root !== this) this.offsetInRoot();
     return root;
   }
 
@@ -2972,9 +3158,20 @@ export class Txt extends Shape {
   /** {@link ownedExtent} of every nested node, from one pass on the root. */
   @computed()
   private ownedExtents(): Map<Txt, BBox> {
+    return this.extentsOf(
+      this.drawnParagraph(),
+      this.placement(),
+      this.blockOrigin(),
+    );
+  }
+
+  /** The box of each nested node in `placed`, for a block whose top left is `origin`. */
+  private extentsOf(
+    paragraph: OwnedParagraph | null,
+    placed: PlacedParagraph | null,
+    origin: Vector2,
+  ): Map<Txt, BBox> {
     const extents = new Map<Txt, BBox>();
-    const paragraph = this.paragraph();
-    const placed = this.placement();
     if (!paragraph || !placed) return extents;
     const spans = paragraph.content.ownerSpans;
 
@@ -2998,41 +3195,80 @@ export class Txt extends Shape {
     };
 
     for (const line of placed.lines) {
+      const top = line.top;
+      const bottom = line.top + line.height;
       for (const piece of line.pieces) {
         if (piece.hanging) continue;
-        const box: [number, number, number, number] = [
-          piece.x,
-          piece.x + piece.advance,
-          line.top,
-          line.top + line.height,
-        ];
-        if (piece.hyphen > 0) {
-          box[0] = Math.min(box[0], piece.hyphenX);
-          box[1] = Math.max(box[1], piece.hyphenX + piece.hyphen);
-        }
+        const {sourceStart, sourceEnd} = piece;
         for (
-          let index = Txt.ownerIndexAt(spans, piece.sourceStart);
-          index < spans.length && spans[index].start < piece.sourceEnd;
+          let index = Txt.ownerIndexAt(spans, sourceStart);
+          index < spans.length && spans[index].start < sourceEnd;
           index++
         ) {
-          credit(spans[index].paint.node, box);
+          const span = spans[index];
+          const whole = span.start <= sourceStart && sourceEnd <= span.end;
+          const range = whole
+            ? {left: piece.x, right: piece.x + piece.advance}
+            : rangeExtentOf(
+                piece,
+                Math.max(span.start, sourceStart),
+                Math.min(span.end, sourceEnd),
+              );
+          credit(span.paint.node, [range.left, range.right, top, bottom]);
+        }
+        if (piece.hyphen > 0) {
+          const owner = spans[Txt.ownerIndexAt(spans, sourceEnd - 1)];
+          credit(owner.paint.node, [
+            piece.hyphenX,
+            piece.hyphenX + piece.hyphen,
+            top,
+            bottom,
+          ]);
         }
       }
     }
 
-    const size = this.size();
     for (const [node, [left, right, top, bottom]] of edges) {
       extents.set(
         node,
-        new BBox(
-          left - size.x / 2,
-          top - size.y / 2,
-          right - left,
-          bottom - top,
-        ),
+        new BBox(left + origin.x, top + origin.y, right - left, bottom - top),
       );
     }
     return extents;
+  }
+
+  private pivotsOf(extents: ReadonlyMap<Txt, BBox>): Map<UnitKey, Vector2> {
+    const pivots = new Map<UnitKey, Vector2>();
+    for (const [node, box] of extents) {
+      pivots.set(node.pivotKey, node.pivotOf(box));
+    }
+    return pivots;
+  }
+
+  /** The point of `box` at this node's `anchor`, which it turns about. */
+  private pivotOf(box: BBox): Vector2 {
+    return box.center.add(box.size.mul(this.anchor()).scale(0.5));
+  }
+
+  /** {@link pivotOf} the owned box, where the root's edits draw it. */
+  private drawnPivot(): Vector2 | null {
+    const root = this.rootTxt();
+    const typed = root.editPaint.typedLayout();
+    if (typed) {
+      const box = root
+        .extentsOf(typed.paragraph, typed.placed, root.blockOrigin())
+        .get(this);
+      return box ? this.pivotOf(box) : null;
+    }
+    const box = this.ownedExtent();
+    if (!box) return null;
+    const rest = restPose(this.pivotOf(box));
+    const motion = root.frame.drawnSteps();
+    return (
+      motion
+        ? pointPose(motion, rest, layout => layout.pivots().get(this.pivotKey))
+        : rest
+    ).position;
   }
 
   /**
@@ -3059,16 +3295,12 @@ export class Txt extends Shape {
     keepPunctuation: boolean,
   ): PlacedUnit[] {
     const root = this.rootTxt();
-    const paragraph = root.paragraph();
+    const paragraph = root.drawnParagraph();
     const lines = this.ownedLines();
     if (!paragraph) return [];
 
     const {text, ownerSpans} = paragraph.content;
-    // Where the root's placement puts this node's origin.
-    const origin = root
-      .size()
-      .scale(0.5)
-      .add(root === this ? Vector2.zero : this.offsetInRoot());
+    const origin = root.blockOrigin().scale(-1);
     const result: PlacedUnit[] = [];
 
     for (let lineIdx = 0; lineIdx < lines.length; lineIdx++) {
@@ -3299,7 +3531,7 @@ export class Txt extends Shape {
    * Returns an empty array in headless environments without a 2D canvas (e.g.
    * jsdom). Caveats: grapheme splitting breaks ligature shaping; `'sentence'`
    * on justified lines is sub-pixel-approximate; per-node `filters`, `shadow*`,
-   * and `cache` on the source are not transferred.
+   * `cache`, and the transforms of nested `Txt` nodes are not transferred.
    *
    * @param granularity - `'grapheme'` (default), `'word'`, or `'sentence'`.
    */
@@ -3468,6 +3700,7 @@ export class Txt extends Shape {
         blockWidth: maxWidth,
         blockHeight: maxHeight,
         measurer,
+        keepEndSpaces: this.textWrap() === 'pre',
       },
     );
     return paragraphFitMiss(
@@ -3484,8 +3717,9 @@ export class Txt extends Shape {
     size: number,
     maxWidth: number,
     maxHeight: number,
+    units?: readonly ContentUnit<TxtPiece>[],
   ): boolean {
-    const paragraph = this.paragraphWithScale(this.scaleOf(size));
+    const paragraph = this.paragraphWithScale(this.scaleOf(size), units);
     if (!paragraph) return true;
     return (
       this.fitMissOf(paragraph, canvasParagraphMeasurer, maxWidth, maxHeight) <=
@@ -3500,9 +3734,12 @@ export class Txt extends Shape {
     return this.preparationWithScale(scale)?.paragraph ?? null;
   }
 
-  private preparationWithScale(scale: number): Preparation | null {
+  private preparationWithScale(
+    scale: number,
+    units?: readonly ContentUnit<TxtPiece>[],
+  ): Preparation | null {
     if (!this.measurementContext()) return null;
-    const runs = this.runsWithScale(scale);
+    const runs = this.runsWithScale(scale, units);
     if (runs.length === 0) return null;
 
     const key: unknown[] = [
@@ -3516,6 +3753,9 @@ export class Txt extends Shape {
     for (const run of runs) {
       key.push(
         run.kind,
+        run.owner,
+        run.paint.node,
+        run.paint.leaf,
         run.metrics.font,
         run.metrics.letterSpacing,
         run.kind === 'text' ? run.text : run.width,
@@ -3557,6 +3797,7 @@ export class Txt extends Shape {
       const scaled = read(scale, slack);
       return this.fitMissOf(
         {
+          runs: prepared.runs,
           content: prepared.content,
           seams: prepared.seams,
           items: scaled.items,
@@ -3635,13 +3876,23 @@ export class Txt extends Shape {
    * ```
    */
   public fitFontSize(maxWidth: number, maxHeight: number): number {
+    return this.fitSizeWithText(maxWidth, maxHeight);
+  }
+
+  /** {@link fitFontSize} for the text of `units`. */
+  private fitSizeWithText(
+    maxWidth: number,
+    maxHeight: number,
+    units?: readonly ContentUnit<TxtPiece>[],
+  ): number {
     this.assertRoot('fitFontSize');
     this.assertExclusionsIndependent();
     if (!this.measurementContext()) return this.fontSize();
     const ceiling = this.fitCeiling(maxHeight);
     if (ceiling < 1) return 1;
-    const real = (size: number) => this.fitsAtSize(size, maxWidth, maxHeight);
-    const prepared = this.preparationWithScale(this.scaleOf(ceiling));
+    const real = (size: number) =>
+      this.fitsAtSize(size, maxWidth, maxHeight, units);
+    const prepared = this.preparationWithScale(this.scaleOf(ceiling), units);
     if (!prepared) return searchFitSize(ceiling, null, real);
 
     const key: unknown[] = [

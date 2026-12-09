@@ -47,6 +47,8 @@ export type BreakConstraints = {
   readonly vertical: ParagraphVerticalMetrics;
   /** True fits a line against its ink; see {@link LineBreakOptions.inkFit}. */
   readonly inkFit?: boolean;
+  /** Where the first lines end, in order; the pass breaks the rest. */
+  readonly forcedLineEnds?: readonly ParagraphCursor[];
 };
 
 export type BrokenLine = {
@@ -186,14 +188,26 @@ export function breakParagraph(
           inkFit,
         };
 
-    const walked = stepPreparedLineGeometryFromChunk(
-      items,
-      cursor,
-      chunkIndex,
-      limit,
-      options,
-    );
-    if (walked === null) break;
+    const forced = constraints.forcedLineEnds?.[lines.length];
+    if (
+      forced &&
+      (forced.segmentIndex > start.segmentIndex ||
+        (forced.segmentIndex === start.segmentIndex &&
+          forced.graphemeIndex > start.graphemeIndex))
+    ) {
+      cursor.segmentIndex = forced.segmentIndex;
+      cursor.graphemeIndex = forced.graphemeIndex;
+    } else if (
+      stepPreparedLineGeometryFromChunk(
+        items,
+        cursor,
+        chunkIndex,
+        limit,
+        options,
+      ) === null
+    ) {
+      break;
+    }
 
     const end: ParagraphCursor = {
       segmentIndex: cursor.segmentIndex,

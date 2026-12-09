@@ -1,3 +1,4 @@
+import {Vector2} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
 import {Txt, TxtProps} from '../Txt';
 import {referenceVisualIndexes} from './bidiReference';
@@ -230,6 +231,58 @@ describe('Txt consumers and the alignment box', () => {
   });
 });
 
+describe('Txt span glyphs', () => {
+  mockScene2D();
+  failOnSceneErrors();
+  fakeFont();
+
+  it('bounds a span inside a word by its own glyphs', () => {
+    const span = new Txt({text: 'n'});
+    const root = new Txt({
+      fontSize: 20,
+      lineHeight: 20,
+      children: ['inter', span, 'national'],
+    });
+    add(root);
+    expect(span.size()).toEqual(new Vector2(10, 20));
+    expect(span.cacheBBox().center.x).toBe(55 - root.size().x / 2);
+  });
+
+  it('paints the hyphen of a broken word with the span it ends', () => {
+    const root = new DrawProbe({
+      fontSize: 20,
+      lineHeight: 20,
+      width: 70,
+      fill: 'black',
+      children: [new Txt({fill: 'red', text: 'extra­'}), 'ordinary'],
+    });
+    add(root);
+    expect(fillCalls(root).map(call => [call.text, call.fillStyle])).toEqual([
+      ['extra', 'rgb(255 0 0)'],
+      ['-', 'rgb(255 0 0)'],
+      ['ordinary', 'rgb(0 0 0)'],
+    ]);
+  });
+});
+
+describe('Txt spaces at the end of a pre line', () => {
+  mockScene2D();
+  failOnSceneErrors();
+  fakeFont();
+
+  const probe = (props: TxtProps) => {
+    const txt = new DrawProbe({fontSize: 20, lineHeight: 20, ...props});
+    add(txt);
+    return txt;
+  };
+
+  it('counts them in the width, before a newline and at the end', () => {
+    expect(probe({text: '  ab  ', textWrap: 'pre'}).size().x).toBe(60);
+    expect(probe({text: 'ab  \ncd', textWrap: 'pre'}).size().x).toBe(40);
+    expect(probe({text: 'ab  '}).size().x).toBe(20);
+  });
+});
+
 describe('Txt autoSize', () => {
   mockScene2D();
   failOnSceneErrors();
@@ -258,6 +311,25 @@ describe('Txt autoSize', () => {
       'jugs',
     ]);
     expect(larger.textLines().height).toBe(78);
+  });
+
+  it('paints a span that replaces another with the same text', () => {
+    const fitted = new DrawProbe({
+      fontSize: 20,
+      lineHeight: 20,
+      width: 200,
+      height: 40,
+      fill: 'black',
+      autoSize: true,
+      children: ['ab ', new Txt({text: 'cd'})],
+    });
+    add(fitted);
+    fillCalls(fitted);
+    fitted.children(['ab ', new Txt({fill: 'red', text: 'cd'})]);
+    expect(fillCalls(fitted).map(call => [call.text, call.fillStyle])).toEqual([
+      ['ab ', 'rgb(0 0 0)'],
+      ['cd', 'rgb(255 0 0)'],
+    ]);
   });
 });
 
@@ -374,5 +446,29 @@ describe('Txt open defect and known limits', () => {
       ['o', '27.20'],
       ['x', '35.20'],
     ]);
+  });
+});
+
+describe('Txt nested span transform', () => {
+  mockScene2D();
+  failOnSceneErrors();
+  fakeFont();
+
+  it('hits and bounds its glyphs where they are drawn', () => {
+    const span = new Txt({fill: 'red', text: 'box with five'});
+    const root = new Txt({
+      width: 120,
+      fontSize: 16,
+      lineHeight: 20,
+      children: ['pack my ', span, ' dozen liquor jugs'],
+    });
+    add(root);
+    const offset = new Vector2(0, -150);
+    const center = span.cacheBBox().center;
+    expect(root.cacheBBox().includes(center.add(offset))).toBe(false);
+    span.position(offset);
+    expect(root.cacheBBox().includes(center.add(offset))).toBe(true);
+    expect(root.hit(center.add(offset))).toBe(span);
+    expect(root.hit(center)).not.toBe(span);
   });
 });

@@ -84,6 +84,7 @@ export class FFmpegExporterClient implements Exporter {
 
   private concurrentFrames = 0;
   private error: unknown = false;
+  private started = false;
 
   public constructor(
     private readonly project: Project,
@@ -101,6 +102,7 @@ export class FFmpegExporterClient implements Exporter {
       sounds,
       duration,
     });
+    this.started = true;
   }
 
   public async handleFrame(
@@ -132,6 +134,10 @@ export class FFmpegExporterClient implements Exporter {
   }
 
   public async stop(result: RendererResult): Promise<void> {
+    if (!this.started) {
+      return;
+    }
+
     while (this.concurrentFrames >= EXPORT_FRAME_LIMIT) {
       await new Promise(resolve => setTimeout(resolve, EXPORT_RETRY_DELAY));
     }

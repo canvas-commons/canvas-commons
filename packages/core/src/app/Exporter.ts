@@ -98,7 +98,7 @@ export interface Exporter {
    * @remarks
    * Guaranteed to be called after the rendering has finished - no matter the
    * result. Can be used to finalize the exporting and perform any necessary
-   * clean-up.
+   * clean-up. Also called when the rendering ended before `start()` ran.
    *
    * @param result - The result of the rendering.
    */

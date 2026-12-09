@@ -22,3 +22,102 @@ const height = node.absoluteScale().y * node.height();
 // 0.5.0
 const height = Math.abs(node.absoluteScale().y) * node.height();
 ```
+
+### `freezeLayout` keeps flex on
+
+0.4.0: `freezeLayout` turns `layoutChildren` off. 0.5.0: it keeps flex on. The
+children are pinned at their drawn positions, and the layout keeps the size it
+has at freeze time until `thawLayout`. A child with an automatic size keeps the
+size it had at freeze time too. Do not set `layoutChildren` back after a
+`thawLayout`.
+
+### `transitionTo` moves a plain `Node`
+
+0.4.0: `transitionTo` kept the world pose of a node that no layout places, so
+the node did not move. 0.5.0: the node keeps its local position and glides from
+where it was drawn to that position in the new parent. While it moves, it is
+drawn above the scene, outside the clip and the order of the new parent. To keep
+the world pose, use `reparent`, which does not animate.
+
+### `morphTo` is removed
+
+0.4.0: `Node.morphTo` and `Layout.morphTo` move a node onto another node,
+cross-fade the two, and remove the first. 0.5.0: the methods do not exist. Hide
+the other node and run the tweens together:
+
+{/* prettier-ignore */}
+```ts
+// 0.4.0
+yield* node.morphTo(other, 1);
+// 0.5.0
+const position = other.absolutePosition();
+const opacity = other.opacity();
+other.opacity(0);
+yield* all(
+  node.absolutePosition(position, 1),
+  node.opacity(0, 1),
+  other.opacity(opacity, 1),
+);
+node.remove();
+```
+
+Add a `size` or `rotation` tween to the `all` to change those as well. A child
+that a flex parent places keeps its slot until `remove()`.
+
+### `Layout.runFreezeThawTween` is removed
+
+0.4.0: a subclass of `Layout` can call the protected `runFreezeThawTween`.
+0.5.0: the method does not exist. Use `editLayout` to animate a change of layout
+properties, or `freezeLayout` and `thawLayout` to move children by hand:
+
+{/* prettier-ignore */}
+```ts
+// 0.4.0
+yield* this.runFreezeThawTween(children, before, after, oldSize, newSize, 1);
+// 0.5.0
+yield* layout.editLayout(1, node => node.direction('column'));
+```
+
+### Layout property tweens hold their target
+
+0.4.0: a `size`, `width`, `height`, `padding`, `margin` or `gap` tween writes a
+new value to the signal on each frame. 0.5.0: the tween works like `editLayout`.
+The signal holds the target from the first frame, and the node, its siblings and
+its parents are drawn from where they were to where flex puts them.
+
+- `size()`, `width()` and `height()` read the drawn size, as before.
+  `padding()`, `margin()` and `gap()` read the target.
+- `save()` during a tween keeps the target, not the drawn size.
+- A child with `grow` or `shrink` stays at the size flex gives it. In 0.4.0 a
+  `size` tween drew the tweened size and then jumped to the flex size.
+- A cancelled tween ends at the target, not where it stopped.
+- A tween that starts while another tween of the same property runs takes it
+  over: the node goes from where it is drawn to the new target. Tweens of
+  different properties add up.
+- The protected `tweenSize`, `tweenWidth`, `tweenHeight`, `tweenPadding`,
+  `tweenMargin` and `tweenGap` are removed, and an override of them is not
+  called. To change how a subclass animates one of these properties, override
+  `motionSize`, `motionPadding`, `motionMargin` or `motionGap`. Each returns the
+  `HeldMotion` that the tween runs.
+
+To read the value drawn in the middle of a `padding` tween, tween a signal of
+your own and pass it to `padding`:
+
+{/* prettier-ignore */}
+```ts
+// 0.4.0
+const inset = rect().padding().left;
+// 0.5.0
+const inset = createSignal(0);
+rect().padding(() => inset());
+yield* inset(40, 1);
+```
+
+### The interpolation argument of a tween
+
+0.5.0: the interpolation function, the fourth argument of a tween, does this:
+
+| Tween                                         | Interpolation function  |
+| --------------------------------------------- | ----------------------- |
+| `size`                                        | Blends the drawn offset |
+| `width`, `height`, `padding`, `margin`, `gap` | Ignored                 |

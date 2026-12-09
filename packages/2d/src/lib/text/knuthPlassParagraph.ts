@@ -28,7 +28,6 @@ import type {LineSpan} from './lineSpan';
 import {
   isJustificationGlue,
   lineSpanItemRange,
-  measureLineSpan,
   measureLineSpanFit,
   measureLineSpansFrom,
   TIGHTEST_GLUE_RATIO,
@@ -628,16 +627,20 @@ function assemble(
   items: ParagraphItems,
   planned: readonly PlannedLine[],
   bottom: number,
+  inkFit: boolean,
 ): BrokenParagraph {
   const lines: BrokenLine[] = [];
   let width = 0;
   for (const line of planned) {
-    const paint = measureLineSpan(items, line.span, line.left);
+    const {start, end} = line.span;
+    const measure = measureLineSpansFrom(items, start, line.left, inkFit);
+    const paint = measure.paintTo(end);
     lines.push({
-      start: line.span.start,
-      end: line.span.end,
+      start,
+      end,
       items: lineSpanItemRange(line.span),
       width: paint,
+      fit: measure.fitTo(end),
       segment: line.segment,
       height: line.height,
       top: line.top,
@@ -719,5 +722,5 @@ export function breakParagraphOptimally(
     top = plan.bottom;
   }
 
-  return assemble(items, planned, top);
+  return assemble(items, planned, top, constraints.inkFit ?? false);
 }

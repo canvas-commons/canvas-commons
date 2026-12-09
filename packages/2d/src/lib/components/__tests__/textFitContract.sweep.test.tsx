@@ -1,4 +1,5 @@
 import {describe, expect, it} from 'vitest';
+import {Layout} from '../Layout';
 import {Txt, TxtProps} from '../Txt';
 import {failOnSceneErrors} from './failOnSceneErrors';
 import {mockScene2D} from './mockScene2D';
@@ -6,10 +7,14 @@ import {mockTextContext} from './mockTextContext';
 import {add, fontSizeOf} from './sceneFixtures';
 import {
   DrawProbe,
+  LETTER_SPACINGS,
+  TEXTS,
+  WRAP_MODES,
   anchoredLeft,
   buildForm,
   fakeFont,
   fillCalls,
+  lineStrings,
   runWidth,
 } from './textInvariants';
 
@@ -133,6 +138,55 @@ describe('Txt autoSize fit contract', () => {
       ...rtlWhitespaceFindings(),
     ];
     expect(found).toEqual(FROZEN_CONTRACT);
+  });
+});
+
+describe('Txt sized to its own content', () => {
+  mockScene2D();
+  failOnSceneErrors();
+  fakeFont();
+
+  const texts = [
+    ...TEXTS.filter(({name}) => name === 'short-words'),
+    {name: 'kerned-word', text: 'incomprehAVsible'},
+  ];
+  const cases = texts.flatMap(({name, text}) =>
+    WRAP_MODES.flatMap(wrapMode =>
+      (['normal', 'anywhere'] as const).flatMap(overflowWrap =>
+        LETTER_SPACINGS.flatMap(letterSpacing =>
+          [17.3, 23.7].flatMap(fontSize =>
+            [60, 170].map(room => ({
+              key: `${name}/${wrapMode}/${overflowWrap}/${letterSpacing}/${fontSize}@${room}`,
+              text,
+              room,
+              props: {fontSize, wrapMode, overflowWrap, letterSpacing},
+            })),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it('keeps its lines in the box it measured', () => {
+    const findings: string[] = [];
+    let checked = 0;
+    for (const {key, text, room, props} of cases) {
+      const fixed = new Txt({...props, text, width: room});
+      const shrunk = new Txt({...props, text});
+      const row = new Layout({layout: true, width: room, children: [shrunk]});
+      add(fixed);
+      add(row);
+      const fits = shrunk.size().x <= room;
+      const want = lineStrings(fixed).join('|');
+      const got = lineStrings(shrunk).join('|');
+      fixed.remove();
+      row.remove();
+      if (!fits) continue;
+      checked++;
+      if (got !== want) findings.push(`${key}: ${got} ≠ ${want}`);
+    }
+    expect(findings).toEqual([]);
+    expect(checked).toBeGreaterThan(0);
   });
 });
 

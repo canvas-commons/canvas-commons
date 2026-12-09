@@ -25,6 +25,7 @@ import {
   threadable,
   tween,
   unwrap,
+  useLogger,
 } from '@canvas-commons/core';
 import {
   Vector2LengthSignal,
@@ -277,6 +278,10 @@ function sameBoxes(a: readonly SettledBox[], b: readonly SettledBox[]) {
       box.width === b[i].width &&
       box.height === b[i].height,
   );
+}
+
+function isPercent(value: DesiredLength): value is `${number}%` {
+  return typeof value === 'string' && value.endsWith('%');
 }
 
 function isRowDirection(direction: FlexDirection): boolean {
@@ -1182,7 +1187,7 @@ export class Layout extends Node {
     axis: 'width' | 'height',
   ): number | undefined {
     if (typeof value === 'number') return value;
-    if (typeof value !== 'string' || !value.endsWith('%')) return undefined;
+    if (!isPercent(value)) return undefined;
 
     let basis = this.parentTransform();
     while (basis && !basis.sizesPercentChildren(axis)) {
@@ -1209,7 +1214,7 @@ export class Layout extends Node {
       const size = child.desiredSize();
       const parentLayout = parent.yogaNode.getComputedLayout();
 
-      if (typeof size.x === 'string' && size.x.endsWith('%')) {
+      if (isPercent(size.x)) {
         const parentDesired = parent.desiredSize();
         if (parentDesired.x === null) {
           const percent = parseFloat(size.x);
@@ -1218,7 +1223,7 @@ export class Layout extends Node {
         }
       }
 
-      if (typeof size.y === 'string' && size.y.endsWith('%')) {
+      if (isPercent(size.y)) {
         const parentDesired = parent.desiredSize();
         if (parentDesired.y === null) {
           const percent = parseFloat(size.y);
@@ -1535,6 +1540,11 @@ export class Layout extends Node {
     );
 
     const size = this.desiredSize();
+    if (isPercent(size.x) || isPercent(size.y)) {
+      // resolvePercentageDimensions writes pixels over a percent while the
+      // parent is auto-sized, so this must re-run when the parent's size changes.
+      this.parentTransform()?.desiredSize();
+    }
     setYogaDimension(node, 'setWidth', size.x);
     setYogaDimension(node, 'setHeight', size.y);
     setYogaDimension(node, 'setMaxWidth', this.maxWidth());
@@ -1689,14 +1699,26 @@ export class Layout extends Node {
     timing: TimingFunction = easeInOutCubic,
     animate?: LayoutAnimateCallback,
   ): ThreadGenerator {
-    const nodes = Array.isArray(node) ? node : [node];
+    const {allowed: nodes, circular} = this.partitionCircular(
+      Array.isArray(node) ? node : [node],
+    );
+    for (const rejected of circular) {
+      useLogger().error({
+        message:
+          'Cannot animate inserting a node into itself or one of its descendants.',
+        inspect: rejected.key,
+      });
+    }
+    if (nodes.length === 0) {
+      return;
+    }
     const layoutNodes: Layout[] = [];
     for (const n of nodes) {
       if (n instanceof Layout) layoutNodes.push(n);
     }
 
     if (layoutNodes.length !== nodes.length) {
-      super.insert(node, index);
+      super.insert(nodes, index);
       return;
     }
 

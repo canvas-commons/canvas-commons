@@ -75,6 +75,34 @@ export function countForeground(
   return count;
 }
 
+const INK = 128;
+const NEAR_INK = 224;
+const NEAR = 2;
+
+/** Pixels inked in `image` with no ink within `NEAR` pixels in `reference`. */
+export function strayInk(image: PNG, reference: PNG): number {
+  const isInk = (png: PNG, x: number, y: number, limit: number) =>
+    x >= 0 &&
+    y >= 0 &&
+    x < png.width &&
+    y < png.height &&
+    pixelAt(png, x, y).r < limit;
+  let count = 0;
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      if (!isInk(image, x, y, INK)) continue;
+      let near = false;
+      for (let dy = -NEAR; dy <= NEAR && !near; dy++) {
+        for (let dx = -NEAR; dx <= NEAR && !near; dx++) {
+          near = isInk(reference, x + dx, y + dy, NEAR_INK);
+        }
+      }
+      if (!near) count++;
+    }
+  }
+  return count;
+}
+
 /** The box around every dark pixel, or null when there is none. */
 export function inkBox(image: PNG): Region | null {
   let left = image.width;

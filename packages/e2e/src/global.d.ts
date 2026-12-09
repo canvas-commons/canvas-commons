@@ -8,3 +8,7 @@ declare module 'jest-image-snapshot' {
   ) => MatcherResult;
   export {toMatchImageSnapshot};
 }
+
+interface Window {
+  motionInvariant?: {caseName: string; run: string};
+}

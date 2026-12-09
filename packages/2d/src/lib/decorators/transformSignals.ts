@@ -18,7 +18,8 @@ import {Node} from '../components/Node';
 import {makeSignalExtensions} from '../utils/makeSignalExtensions';
 import {compound} from './compound';
 import {addInitializer} from './initializers';
-import {getPropertyMetaOrCreate, wrapper} from './signal';
+import {getPropertyMetaOrCreate} from './propertyMetadata';
+import {wrapper} from './signal';
 
 /**
  * Utility class for handling coordinate space transformations.

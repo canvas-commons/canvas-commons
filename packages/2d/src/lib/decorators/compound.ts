@@ -8,7 +8,7 @@ import {
 } from '@canvas-commons/core';
 import {makeSignalExtensions} from '../utils/makeSignalExtensions';
 import {addInitializer} from './initializers';
-import {getPropertyMetaOrCreate} from './signal';
+import {getPropertyMetaOrCreate} from './propertyMetadata';
 
 /**
  * Create a compound property decorator.

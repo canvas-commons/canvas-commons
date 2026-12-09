@@ -12,7 +12,7 @@ import {
 } from '@canvas-commons/core';
 import {FILTERS, Filter, FilterName} from '../partials';
 import {addInitializer} from './initializers';
-import {getPropertyMetaOrCreate} from './signal';
+import {getPropertyMetaOrCreate} from './propertyMetadata';
 
 export type FiltersSignal<TOwner> = Signal<
   Filter[],

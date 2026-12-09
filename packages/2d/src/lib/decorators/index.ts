@@ -6,5 +6,6 @@ export * from './defaultStyle';
 export * from './filtersSignal';
 export * from './initializers';
 export * from './nodeName';
+export * from './propertyMetadata';
 export * from './signal';
 export * from './vector2Signal';

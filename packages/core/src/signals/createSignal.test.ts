@@ -5,9 +5,12 @@ import {waitFor} from '../flow/scheduling';
 import type {ThreadGenerator} from '../threading/ThreadGenerator';
 import {threads} from '../threading/threads';
 import {deepLerp} from '../tweening/interpolationFunctions';
+import {Vector2} from '../types/Vector';
 import {endPlayback, startPlayback} from '../utils/usePlayback';
 import {createSignal} from './createSignal';
 import {SignalContext} from './SignalContext';
+import {DEFAULT} from './symbols';
+import {Vector2SignalContext} from './Vector2SignalContext';
 
 describe('createSignal()', () => {
   const status = new PlaybackStatus(new PlaybackManager());
@@ -106,5 +109,19 @@ describe('createSignal()', () => {
 
     expect(seen[0]).not.toBe(10);
     expect(seen[1]).toBe(20);
+  });
+
+  test('A compound tween to DEFAULT leaves every part initial', () => {
+    const position = new Vector2SignalContext(
+      ['x', 'y'],
+      value => new Vector2(value),
+      Vector2.zero,
+      Vector2.lerp,
+    ).toSignal();
+    position([3, 4]);
+
+    void [...threads(() => position(DEFAULT, 1))];
+
+    expect(position.isInitial()).toBe(true);
   });
 });

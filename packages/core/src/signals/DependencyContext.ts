@@ -78,6 +78,11 @@ export class DependencyContext<TOwner = void> implements Promisable<
     // do nothing
   }
 
+  /** Whether the value of this context is being computed right now. */
+  public isCollecting(): boolean {
+    return DependencyContext.collectionSet.has(this);
+  }
+
   protected startCollecting() {
     if (DependencyContext.collectionSet.has(this)) {
       throw new DetailedError(

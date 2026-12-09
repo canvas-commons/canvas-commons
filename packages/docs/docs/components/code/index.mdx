@@ -665,14 +665,15 @@ new place instead. It gets the unit's `text`, its spans `before` and `after`,
 its drawn `lines`, and whether it `crosses` other text. Give it to one edit or
 in `transitions` to every edit of the node:
 
+{/* prettier-ignore */}
 ```tsx
-yield *
+yield*
   code().code.edit(1, {
     travels: unit => unit.text.includes('total'),
   })`${extracted}`;
 ```
 
-The `differ` property plans these tweens; `ReplacingDiffer` fades every change
+The `differ` property plans these tweens. `ReplacingDiffer` fades every change
 instead. An edit can pass its own: `code.edit(1, {differ: ReplacingDiffer})`. A
 differ's `diff(before, after, tokenize)` returns the `replacements` (each old
 range `[from, to)` that becomes `length` new characters) and the `moves` (each
@@ -1060,9 +1061,9 @@ export default makeScene2D(function* (view) {
 
 `TypedTransitions` erases old text and types new text in the place it ends in.
 `FadeTransitions`, `WipeTransitions` and `SnapTransitions` are the other
-ready-made looks. Each hook sets the `opacity`, `position` or `reveal` of a
-pose. `reveal` is the range of a unit's characters that is drawn, from `[0, 1]`
-for all of them.
+ready-made looks. See [`Txt`](/docs/txt#looks). Each hook sets the `opacity`,
+`position` or `reveal` of a pose. `reveal` is the range of a unit's characters
+that is drawn, from `[0, 1]` for all of them.
 
 ```tsx
 import {Code, TypedTransitions} from '@canvas-commons/2d';
@@ -1114,7 +1115,7 @@ export default makeScene2D(function* (view) {
 
 The experimental `drawHooks` property draws the code yourself. `token` draws
 each run of text and `line` draws once per line, empty lines included, before
-the tokens; each is optional, and `DrawToken` is the default token drawing. Both
+the tokens. Each is optional, and `DrawToken` is the default token drawing. Both
 get the same unit as the transitions, with `span` and `line` saying where it is
 drawn, so a state kept by line follows its line through an edit. Draw hooks need
 `experimentalFeatures: true` in the project.

@@ -33,6 +33,13 @@ export class MotionStack<TKey, TEntry extends MotionEntry> extends SignalMap<
     }
   }
 
+  /** Remove every entry. */
+  public releaseAll() {
+    for (const key of this.keys()) {
+      this.delete(key);
+    }
+  }
+
   private keep(key: TKey, predicate: (entry: TEntry) => boolean) {
     const entries = this.entries(key);
     const rest = entries.filter(predicate);

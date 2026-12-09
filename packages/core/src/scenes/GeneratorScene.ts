@@ -100,6 +100,11 @@ export abstract class GeneratorScene<T>
     [SceneRenderEvent, CanvasRenderingContext2D]
   >();
 
+  public get onBeforeReset() {
+    return this.beforeReset.subscribable;
+  }
+  private readonly beforeReset = new EventDispatcher<void>();
+
   public get onReset() {
     return this.afterReset.subscribable;
   }
@@ -285,6 +290,8 @@ export abstract class GeneratorScene<T>
   }
 
   public async reset(previousScene: Scene | null = null) {
+    this.execute(() => this.beforeReset.dispatch());
+    this.clearRun();
     this.counters = {};
     this.previousScene = previousScene;
     this.previousOnTop = false;
@@ -299,6 +306,9 @@ export abstract class GeneratorScene<T>
     this.afterReset.dispatch();
     await this.next();
   }
+
+  /** Dispose what the run that a reset ends has made. */
+  protected clearRun() {}
 
   public getSize(): Vector2 {
     return this.size;

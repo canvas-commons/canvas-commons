@@ -5,9 +5,12 @@ import {waitFor} from '../flow/scheduling';
 import type {ThreadGenerator} from '../threading/ThreadGenerator';
 import {threads} from '../threading/threads';
 import {deepLerp} from '../tweening/interpolationFunctions';
+import {Vector2} from '../types/Vector';
 import {endPlayback, startPlayback} from '../utils/usePlayback';
 import {createSignal} from './createSignal';
 import {SignalContext} from './SignalContext';
+import {DEFAULT} from './symbols';
+import {Vector2SignalContext} from './Vector2SignalContext';
 
 describe('createSignal()', () => {
   const status = new PlaybackStatus(new PlaybackManager());
@@ -106,5 +109,40 @@ describe('createSignal()', () => {
 
     expect(seen[0]).not.toBe(10);
     expect(seen[1]).toBe(20);
+  });
+
+  test('A newer tween stops the writes of an older one', () => {
+    const signal = createSignal(0);
+    const seen: number[] = [];
+
+    void [
+      ...threads(function* () {
+        yield signal(100, 2);
+        yield* waitFor(0.5);
+        yield signal(-10, 0.5);
+        yield* waitFor(0.25);
+        seen.push(signal());
+        yield* waitFor(0.5);
+        seen.push(signal());
+      }),
+    ];
+
+    expect(seen[0]).toBeLessThan(0);
+    expect(seen[1]).toBe(-10);
+  });
+
+  test('A compound tween to DEFAULT leaves every part initial', () => {
+    const position = new Vector2SignalContext(
+      ['x', 'y'],
+      value => new Vector2(value),
+      new Vector2(7, 9),
+      Vector2.lerp,
+    ).toSignal();
+    position([3, 4]);
+
+    void [...threads(() => position(DEFAULT, 1))];
+
+    expect(position()).toEqual(new Vector2(7, 9));
+    expect(position.isInitial()).toBe(true);
   });
 });

@@ -538,6 +538,7 @@ export class Node implements Promisable<Node> {
   private stateStack: NodeState[] = [];
   protected realChildren: Node[] = [];
   protected hasSpawnedChildren = false;
+  private readonly ownedChildren = new Set<Node>();
   private unregister: () => void;
   public readonly parent = createSignal<Node | null>(null);
   public readonly properties = getPropertiesOf(this);
@@ -722,6 +723,29 @@ export class Node implements Promisable<Node> {
    */
   public add(node: ComponentChildren): this {
     return this.insert(node, Infinity);
+  }
+
+  /**
+   * Append a child that this node builds itself, so a clone builds its own
+   * instead of copying it.
+   *
+   * @example
+   * ```tsx
+   * class Labeled extends Layout {
+   *   public readonly label = new Txt({text: 'Label'});
+   *
+   *   public constructor(props: LayoutProps) {
+   *     super(props);
+   *     this.addOwned(this.label);
+   *   }
+   * }
+   * ```
+   *
+   * @param node - The node to append.
+   */
+  protected addOwned(node: Node): this {
+    this.ownedChildren.add(node);
+    return this.add(node);
   }
 
   /**
@@ -1340,8 +1364,6 @@ export class Node implements Promisable<Node> {
     const props = {...customProps};
     if (isReactive(this.children.context.raw())) {
       props.children ??= this.children.context.raw();
-    } else if (this.children().length > 0) {
-      props.children ??= this.children().map(child => child.clone());
     }
 
     for (const {key, meta, signal} of this) {
@@ -1361,7 +1383,7 @@ export class Node implements Promisable<Node> {
       }
     }
 
-    return this.instantiate(props);
+    return this.instantiateWithCopies(props, child => child.clone());
   }
 
   /**
@@ -1374,14 +1396,10 @@ export class Node implements Promisable<Node> {
    * @param customProps - Properties to override.
    */
   public snapshotClone(customProps: NodeState = {}): this {
-    const props = {...this.getState(), ...customProps};
-    if (this.children().length > 0) {
-      props.children ??= this.children().map(child =>
-        child.snapshotClone(child.nestedSnapshotState()),
-      );
-    }
-
-    return this.instantiate(props);
+    return this.instantiateWithCopies(
+      {...this.getState(), ...customProps},
+      child => child.snapshotClone(child.nestedSnapshotState()),
+    );
   }
 
   /** Get the properties a snapshot of the parent passes to the copy of this node. */
@@ -1405,16 +1423,12 @@ export class Node implements Promisable<Node> {
    */
   public reactiveClone(customProps: NodeState = {}): this {
     const props = {...customProps};
-    if (this.children().length > 0) {
-      props.children ??= this.children().map(child => child.reactiveClone());
-    }
-
     for (const {key, meta, signal} of this) {
       if (!meta.cloneable || key in props) continue;
       props[key] = () => signal();
     }
 
-    return this.instantiate(props);
+    return this.instantiateWithCopies(props, child => child.reactiveClone());
   }
 
   /**
@@ -1424,6 +1438,40 @@ export class Node implements Promisable<Node> {
    */
   public instantiate(props: NodeProps = {}): this {
     return new (<NodeConstructor<NodeProps, this>>this.constructor)(props);
+  }
+
+  /** Instantiate with copies of the children this node does not own. */
+  private instantiateWithCopies(
+    props: NodeProps,
+    copy: (child: Node) => Node,
+  ): this {
+    if ((props.children ?? props.spawner) != null) {
+      return this.instantiate(props);
+    }
+
+    const children = this.children();
+    const copies = new Map<Node, Node>();
+    for (const child of children) {
+      if (!this.ownedChildren.has(child)) {
+        copies.set(child, copy(child));
+      }
+    }
+    if (copies.size === 0) {
+      return this.instantiate(props);
+    }
+
+    const clone = this.instantiate({...props, children: [...copies.values()]});
+    if (copies.size < children.length) {
+      const owned = clone
+        .children()
+        .filter(child => clone.ownedChildren.has(child));
+      const ordered = children.flatMap(child => {
+        const next = copies.get(child) ?? owned.shift();
+        return next ? [next] : [];
+      });
+      clone.children([...ordered, ...owned]);
+    }
+    return clone;
   }
 
   /**

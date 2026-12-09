@@ -41,6 +41,7 @@ describe('snapshot-sizes', () => {
   });
 
   describe.each([
+    ['a Latex snapshot whose tex grows', -450],
     ['a Txt snapshot whose text grows', -330],
     ['a snapshot of a padded layout whose text grows', -210],
     ['a grown child snapshot out of its row', -90],

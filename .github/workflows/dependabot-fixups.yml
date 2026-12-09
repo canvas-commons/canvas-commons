@@ -1,0 +1,116 @@
+# Fixes up Dependabot npm pull requests so they pass CI, in one commit pushed
+# to the PR branch:
+#   - dedupes the lockfile (`pnpm dedupe --check` fails on Dependabot's own
+#     lockfile edits), and
+#   - adds a Changeset when a direct production dependency is bumped.
+# github-actions PRs are skipped; they change neither.
+#
+# The job only runs for Dependabot PRs from this repository, and pnpm runs
+# without lifecycle scripts or a pnpmfile. The push uses the BOT_TOKEN
+# Dependabot secret, because a push made with GITHUB_TOKEN does not start CI.
+# The bot's push makes the bot the actor of the next event, which the job
+# condition rejects.
+
+name: Dependabot Fixups
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  fixup:
+    name: Dedupe lockfile and add changeset
+    if: |
+      github.actor == 'dependabot[bot]' &&
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+          disable-sudo: true
+
+      - id: meta
+        uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Skip non-npm PRs
+        id: skip
+        if: steps.meta.outputs.package-ecosystem != 'npm_and_yarn'
+        run: echo "skip=true" >> "$GITHUB_OUTPUT"
+
+      - if: steps.skip.outputs.skip != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - if: steps.skip.outputs.skip != 'true'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - if: steps.skip.outputs.skip != 'true'
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22
+
+      - if: steps.skip.outputs.skip != 'true'
+        name: Dedupe lockfile
+        run: pnpm dedupe --ignore-scripts --config.ignore-pnpmfile=true
+
+      - if: |
+          steps.skip.outputs.skip != 'true' &&
+          steps.meta.outputs.dependency-type == 'direct:production'
+        name: Write changeset
+        env:
+          DEP_NAMES: ${{ steps.meta.outputs.dependency-names }}
+          PREV: ${{ steps.meta.outputs.previous-version }}
+          NEW: ${{ steps.meta.outputs.new-version }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          mkdir -p .changeset
+          file=".changeset/dependabot-pr${PR_NUMBER}.md"
+          {
+            echo '---'
+            echo "'@canvas-commons/core': patch"
+            echo '---'
+            echo ''
+            if [[ "$DEP_NAMES" == *","* ]]; then
+              echo "Bump direct dependencies: $DEP_NAMES."
+            else
+              echo "Bump \`$DEP_NAMES\` from $PREV to $NEW."
+            fi
+          } > "$file"
+
+      - if: steps.skip.outputs.skip != 'true'
+        name: Commit and push
+        env:
+          BOT_TOKEN: ${{ secrets.BOT_TOKEN }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          git add pnpm-lock.yaml .changeset
+          if git diff --staged --quiet; then
+            echo 'Nothing to fix up.'
+            exit 0
+          fi
+          if [ -z "$BOT_TOKEN" ]; then
+            echo '::error::BOT_TOKEN is empty. Add it under Settings > Secrets and variables > Dependabot.'
+            exit 1
+          fi
+          git config user.name 'canvas-commons-bot'
+          git config user.email '221908586+canvas-commons-bot@users.noreply.github.com'
+          # Without the marker, Dependabot stops rebasing a PR with extra commits.
+          git commit -m 'chore(deps): apply dependency fixups' -m '[dependabot skip]'
+          auth=$(printf 'x-access-token:%s' "$BOT_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          git -c "http.extraheader=AUTHORIZATION: basic $auth" \
+            push "https://github.com/${REPOSITORY}.git" "HEAD:refs/heads/${HEAD_REF}"

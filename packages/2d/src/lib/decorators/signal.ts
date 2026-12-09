@@ -4,6 +4,7 @@ import {
   InterpolationFunction,
   SignalContext,
   SignalValue,
+  SimpleSignal,
   TimingFunction,
   useLogger,
 } from '@canvas-commons/core';
@@ -80,14 +81,22 @@ export function initializeSignals(instance: any, props: Record<string, any>) {
   initialize(instance);
   for (const [key, meta] of Object.entries(getPropertiesOf(instance))) {
     const signal = instance[key];
-    signal.reset();
+    const contexts: SignalContext<unknown>[] = meta.compound
+      ? signal.context.signals.map(
+          ([, leaf]: [unknown, SimpleSignal<unknown>]) => leaf.context,
+        )
+      : [signal.context];
+    for (const context of contexts) {
+      const initial = context.getInitial();
+      if (initial !== undefined) context.assign(initial);
+    }
     if (props[key] !== undefined) {
-      signal(props[key]);
+      signal.context.assign(props[key]);
     }
     if (meta.compoundEntries !== undefined) {
       for (const [key, property] of meta.compoundEntries) {
-        if (property in props) {
-          signal[key](props[property]);
+        if (props[property] !== undefined) {
+          signal[key].context.assign(props[property]);
         }
       }
     }

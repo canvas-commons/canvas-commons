@@ -2,6 +2,7 @@ import {Vector2, createSignal, range} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
 import {Circle} from '../Circle';
 import {Node} from '../Node';
+import {Rect, RectProps} from '../Rect';
 import {mockScene2D} from './mockScene2D';
 
 describe('clone', () => {
@@ -122,5 +123,26 @@ describe('clone', () => {
     count(5);
 
     expect(clone.children().length).toBe(5);
+  });
+
+  class Counted extends Rect {
+    public snapshots = 0;
+
+    public override snapshotClone(customProps?: RectProps): this {
+      const copy = super.snapshotClone(customProps);
+      copy.snapshots = this.snapshots + 1;
+      return copy;
+    }
+  }
+
+  it("Snapshot clone runs a child's override", () => {
+    const template = (
+      <Node>
+        <Counted />
+      </Node>
+    ) as Node;
+    const clone = template.snapshotClone();
+
+    expect(clone.children()[0]).toMatchObject({snapshots: 1});
   });
 });

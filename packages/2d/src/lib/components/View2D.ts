@@ -1,7 +1,21 @@
-import {PlaybackState, SimpleSignal} from '@canvas-commons/core';
+import {
+  PlaybackState,
+  SimpleSignal,
+  createMotionStack,
+  createSignalMap,
+  map,
+} from '@canvas-commons/core';
 import {computed, initial, signal} from '../decorators';
 import {nodeName} from '../decorators/nodeName';
 import {useScene2D} from '../scenes/useScene2D';
+import type {Layout} from './Layout';
+import type {
+  BoxOffset,
+  LayoutExit,
+  LayoutFlight,
+  LayoutPin,
+  LayoutPresence,
+} from './layoutMotion';
 import type {Node} from './Node';
 import {Rect, RectProps} from './Rect';
 
@@ -22,6 +36,21 @@ export class View2D extends Rect {
   @signal()
   declare public readonly assetHash: SimpleSignal<string, this>;
 
+  /** The offsets of the nodes in a layout transition. @internal */
+  public readonly boxOffsets = createMotionStack<Node, BoxOffset>();
+
+  /** The nodes this view draws above its children in a transition. @internal */
+  public readonly flights = createSignalMap<Node, LayoutFlight>();
+
+  /** The presence of each child that enters or leaves a layout. @internal */
+  public readonly presences = createSignalMap<Layout, LayoutPresence>();
+
+  /** The exit of each child that leaves a layout. @internal */
+  public readonly exits = createSignalMap<Layout, LayoutExit>();
+
+  /** The pin of each layout that `freezeLayout` holds. @internal */
+  public readonly pins = createSignalMap<Layout, LayoutPin>();
+
   public constructor(props: View2DProps) {
     super({
       composite: true,
@@ -34,6 +63,11 @@ export class View2D extends Rect {
   public override dispose() {
     this.removeChildren();
     super.dispose();
+    this.boxOffsets.dispose();
+    this.flights.dispose();
+    this.presences.dispose();
+    this.exits.dispose();
+    this.pins.dispose();
   }
 
   public override render(context: CanvasRenderingContext2D) {
@@ -49,6 +83,42 @@ export class View2D extends Rect {
    */
   public findKey<T extends Node = Node>(key: string): T | null {
     return (useScene2D().getNode(key) as T) ?? null;
+  }
+
+  protected override draw(context: CanvasRenderingContext2D) {
+    super.draw(context);
+    for (const node of this.flights.keys()) {
+      const flight = this.flights.get(node);
+      const parent = node.parent();
+      if (!flight || !parent) {
+        continue;
+      }
+      const matrix = this.worldToLocal().multiply(parent.localToWorld());
+      context.save();
+      context.transform(
+        matrix.a,
+        matrix.b,
+        matrix.c,
+        matrix.d,
+        matrix.e,
+        matrix.f,
+      );
+      context.globalAlpha *=
+        map(flight.opacity, parent.absoluteOpacity(), flight.progress()) /
+        this.opacity();
+      node.render(context);
+      context.restore();
+    }
+  }
+
+  /** Whether a node of this view is in a layout transition. @internal */
+  @computed()
+  public layoutTransition(): boolean {
+    return (
+      this.boxOffsets.size() > 0 ||
+      this.presences.size() > 0 ||
+      this.pins.size() > 0
+    );
   }
 
   @computed()

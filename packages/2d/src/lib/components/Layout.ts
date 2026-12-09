@@ -1,7 +1,9 @@
 import {
   BBox,
   DEFAULT,
+  DetailedError,
   Direction,
+  HeldMotion,
   InterpolationFunction,
   Origin,
   PossibleSpacing,
@@ -18,13 +20,13 @@ import {
   Vector2Signal,
   all,
   boolLerp,
+  createSignal,
   deepLerp,
   easeInOutCubic,
   modify,
   originToOffset,
+  runHeld,
   threadable,
-  tween,
-  unwrap,
   useLogger,
 } from '@canvas-commons/core';
 import {
@@ -40,6 +42,7 @@ import {
   vector2Signal,
   wrapper,
 } from '../decorators';
+import {isComputing} from '../decorators/computed';
 import {spacingSignal} from '../decorators/spacingSignal';
 import {
   LayoutPositionSignal,
@@ -63,12 +66,7 @@ import {
 import {buildCanvasFontString, resolveLineHeight} from '../text';
 import {drawLine, drawPivot, is} from '../utils';
 import {
-  affectedLayouts,
-  invertPositions,
-  playInverted,
-  snapshotPositions,
-} from '../utils/layoutFlip';
-import {
+  Edge,
   PositionType,
   createYogaNode,
   setYogaDimension,
@@ -82,9 +80,22 @@ import {
   toYogaJustifyContent,
   type YogaNode,
 } from '../utils/yoga';
+import readSizeDuringLayout from './__logs__/read-size-during-layout';
 import {ContentFloors} from './contentFloors';
-import {transitionTo as runTransitionTo} from './layout/transitionTo';
-import {Node, NodeProps} from './Node';
+import {
+  BoxOffset,
+  FlexPlacement,
+  LayoutPin,
+  alongAxis,
+  offsetBy,
+} from './layoutMotion';
+import {
+  MotionStart,
+  captureNodes,
+  offsetFrom,
+  offsetNodes,
+} from './layoutTransition';
+import {Node, NodeProps, NodeState} from './Node';
 import type {LayoutSettler, SettledBox} from './settledLayout';
 import {LayoutSettlers, SettledBoxes} from './settledLayout';
 import {ComponentChildren} from './types';
@@ -251,6 +262,36 @@ export interface LayoutProps extends NodeProps {
   clip?: SignalValue<boolean>;
 }
 
+/** A layout property that a layout transition writes. */
+interface LayoutLeaf {
+  readonly context: {raw(): unknown};
+}
+
+/** How the nodes a layout transition moves were drawn before it, and the values of its properties that no tween moved. */
+interface LayoutStarts {
+  readonly nodes: ReadonlyMap<Node, MotionStart>;
+  readonly resting: ReadonlyMap<LayoutLeaf, unknown>;
+}
+
+/** The leaf signals of a compound signal, or only its `key` leaf. */
+function leaves(
+  signal: {
+    readonly context: {readonly signals: readonly [unknown, LayoutLeaf][]};
+  },
+  key?: string,
+): LayoutLeaf[] {
+  return signal.context.signals
+    .filter(([entry]) => key === undefined || entry === key)
+    .map(([, leaf]) => leaf);
+}
+
+/** `motion` with the caller's interpolation dropped: it blends a value of another type. */
+function withoutInterpolation<TBefore>(
+  motion: HeldMotion<TBefore, Vector2>,
+): HeldMotion<TBefore> {
+  return {...motion, plan: (before, progress) => motion.plan(before, progress)};
+}
+
 /**
  * Passes a layout root takes, after the first, to find boxes a text that
  * reads them agrees with.
@@ -278,6 +319,19 @@ function sameBoxes(a: readonly SettledBox[], b: readonly SettledBox[]) {
       box.width === b[i].width &&
       box.height === b[i].height,
   );
+}
+
+interface FlexBox {
+  readonly box: BBox;
+  readonly size: Vector2;
+  readonly offsets: readonly BoxOffset[] | undefined;
+  readonly presence: SimpleSignal<number> | undefined;
+  readonly pin: LayoutPin | undefined;
+}
+
+interface FreeMotion {
+  readonly offsets: readonly BoxOffset[] | undefined;
+  readonly presence: SimpleSignal<number> | undefined;
 }
 
 function isPercent(value: DesiredLength): value is `${number}%` {
@@ -505,84 +559,29 @@ export class Layout extends Node {
   }
 
   protected getWidth(): number {
-    return this.computedSize().width;
+    return this.sizeOutsideLayout().width;
   }
   protected setWidth(value: SignalValue<Length>) {
     this.width.context.setter(value);
   }
 
-  @threadable()
-  protected *tweenWidth(
-    value: SignalValue<Length>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Length>,
-  ): ThreadGenerator {
-    const width = this.desiredSize().x;
-    const lock = typeof width !== 'number' || typeof value !== 'number';
-    let from: number;
-    if (lock) {
-      from = this.size.x();
-    } else {
-      from = width;
-    }
-
-    let to: number;
-    if (lock) {
-      this.size.x(value);
-      to = this.size.x();
-    } else {
-      to = value;
-    }
-
-    this.size.x(from);
-    lock && this.lockLayout();
-    yield* tween(time, value =>
-      this.size.x(interpolationFunction(from, to, timingFunction(value))),
-    );
-    this.size.x(value);
-    lock && this.releaseLayout();
-  }
-
   protected getHeight(): number {
-    return this.computedSize().height;
+    return this.sizeOutsideLayout().height;
   }
   protected setHeight(value: SignalValue<Length>) {
     this.height.context.setter(value);
   }
 
-  @threadable()
-  protected *tweenHeight(
-    value: SignalValue<Length>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Length>,
-  ): ThreadGenerator {
-    const height = this.desiredSize().y;
-    const lock = typeof height !== 'number' || typeof value !== 'number';
-
-    let from: number;
-    if (lock) {
-      from = this.size.y();
-    } else {
-      from = height;
+  /** {@link computedSize}, refused while its own layout is calculated. */
+  private sizeOutsideLayout(): Vector2 {
+    if (isComputing(this.layoutRoot().requestLayoutUpdate)) {
+      throw new DetailedError({
+        message: `The size of ${this.key} is read while its layout is being calculated.`,
+        remarks: readSizeDuringLayout,
+        inspect: this.key,
+      });
     }
-
-    let to: number;
-    if (lock) {
-      this.size.y(value);
-      to = this.size.y();
-    } else {
-      to = value;
-    }
-
-    this.size.y(from);
-    lock && this.lockLayout();
-    yield* tween(time, value =>
-      this.size.y(interpolationFunction(from, to, timingFunction(value))),
-    );
-    this.size.y(value);
-    lock && this.releaseLayout();
+    return this.computedSize();
   }
 
   /**
@@ -594,96 +593,60 @@ export class Layout extends Node {
    */
   @computed()
   protected desiredSize(): SerializedVector2<DesiredLength> {
-    return {
-      x: this.width.context.getter(),
-      y: this.height.context.getter(),
-    };
+    return this.declaredSize();
   }
 
-  @threadable()
-  protected *tweenSize(
-    value: SignalValue<SerializedVector2<Length>>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Vector2>,
-  ): ThreadGenerator {
-    const size = this.desiredSize();
-    let from: Vector2;
-    if (typeof size.x !== 'number' || typeof size.y !== 'number') {
-      from = this.size();
-    } else {
-      from = new Vector2(<Vector2>size);
-    }
+  public override getState(): NodeState {
+    return {...super.getState(), size: this.declaredSize()};
+  }
 
-    let to: Vector2;
-    if (
-      typeof value === 'object' &&
-      typeof value.x === 'number' &&
-      typeof value.y === 'number'
-    ) {
-      to = new Vector2(<Vector2>value);
-    } else {
-      this.size(value);
-      to = this.size();
-    }
+  /** Copy this node with the size it is drawn at, keeping an automatic or percent root size. */
+  public override snapshotClone(customProps: NodeState = {}): this {
+    const size = this.size();
+    const declared = this.declaredSize();
+    return super.snapshotClone({
+      size: this.isLayoutRoot()
+        ? {
+            x: typeof declared.x === 'number' ? size.x : declared.x,
+            y: typeof declared.y === 'number' ? size.y : declared.y,
+          }
+        : size,
+      ...customProps,
+    });
+  }
 
-    this.size(from);
-    this.lockLayout();
-    yield* tween(time, value =>
-      this.size(interpolationFunction(from, to, timingFunction(value))),
+  protected override nestedSnapshotState(): NodeState {
+    return {size: this.declaredSize()};
+  }
+
+  private declaredSize(): SerializedVector2<DesiredLength> {
+    return {x: this.width.context.getter(), y: this.height.context.getter()};
+  }
+
+  protected motionSize(axis?: 'x' | 'y'): HeldMotion<LayoutStarts> {
+    return axis
+      ? withoutInterpolation(this.layoutMotion(() => [this.size[axis]]))
+      : this.layoutMotion(() => [this.size.x, this.size.y]);
+  }
+
+  protected motionPadding(side?: keyof Spacing): HeldMotion<LayoutStarts> {
+    return withoutInterpolation(
+      this.layoutMotion(() => leaves(this.padding, side)),
     );
-    this.releaseLayout();
-    this.size(value);
   }
 
-  @threadable()
-  protected *tweenPadding(
-    value: SignalValue<PossibleSpacing>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Spacing>,
-  ): ThreadGenerator {
-    const from = this.padding();
-    this.lockLayout();
-    yield* tween(time, t => {
-      const target = this.padding.context.parse(unwrap(value));
-      this.padding(interpolationFunction(from, target, timingFunction(t)));
-    });
-    this.releaseLayout();
+  protected motionMargin(side?: keyof Spacing): HeldMotion<LayoutStarts> {
+    return withoutInterpolation(
+      this.layoutMotion(() => leaves(this.margin, side)),
+    );
   }
 
-  @threadable()
-  protected *tweenMargin(
-    value: SignalValue<PossibleSpacing>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Spacing>,
-  ): ThreadGenerator {
-    const from = this.margin();
-    this.lockLayout();
-    yield* tween(time, t => {
-      const target = this.margin.context.parse(unwrap(value));
-      this.margin(interpolationFunction(from, target, timingFunction(t)));
-    });
-    this.releaseLayout();
-  }
-
-  @threadable()
-  protected *tweenGap(
-    value: SignalValue<PossibleVector2<Length>>,
-    time: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<Vector2>,
-  ): ThreadGenerator {
-    const from = this.gap();
-    this.lockLayout();
-    yield* tween(time, t => {
-      const target = this.gap.context.parse(unwrap(value));
-      this.gap(
-        interpolationFunction(from, target as Vector2, timingFunction(t)),
-      );
-    });
-    this.releaseLayout();
+  protected motionGap(axis?: 'x' | 'y'): HeldMotion<LayoutStarts> {
+    return withoutInterpolation(
+      this.layoutMotion(() =>
+        axis ? [this.gap[axis]] : [this.gap.x, this.gap.y],
+      ),
+    );
   }
 
   /**
@@ -862,8 +825,11 @@ export class Layout extends Node {
   declare public readonly clip: SimpleSignal<boolean, this>;
 
   declare public yogaNode: YogaNode;
+  /** The progress of the tween that sets each layout property of this node. */
+  private readonly propertyTweens = new Map<LayoutLeaf, SimpleSignal<number>>();
 
   @initial(0)
+  @cloneable(false)
   @signal()
   declare protected readonly layoutLockCounter: SimpleSignal<number, this>;
 
@@ -934,7 +900,7 @@ export class Layout extends Node {
   }
 
   @computed()
-  public isLayoutRoot(): boolean {
+  public override isLayoutRoot(): boolean {
     // A parent that doesn't host yoga children (e.g. Txt) leaves this node
     // detached from any yoga tree, so it must lay itself out as a root.
     return (
@@ -943,7 +909,8 @@ export class Layout extends Node {
   }
 
   public override localToParent(): DOMMatrix {
-    const matrix = super.localToParent();
+    const {offsets, presence} = this.freeMotion() ?? this.flexBox();
+    const matrix = this.poseMatrix(offsets);
 
     const translate = this.translate();
     if (!translate.exactlyEquals(Vector2.zero)) {
@@ -954,6 +921,10 @@ export class Layout extends Node {
     if (!offset.exactlyEquals(Vector2.zero)) {
       const anchorTranslate = this.size().mul(offset).scale(-0.5);
       matrix.translateSelf(anchorTranslate.x, anchorTranslate.y);
+    }
+
+    if (presence) {
+      matrix.scaleSelf(presence());
     }
 
     return matrix;
@@ -988,34 +959,119 @@ export class Layout extends Node {
 
   protected getComputedLayout(): BBox {
     const layout = this.yogaNode.getComputedLayout();
-    return new BBox(layout.left, layout.top, layout.width, layout.height);
+    return this.offsetComputedLayout(
+      new BBox(layout.left, layout.top, layout.width, layout.height),
+    );
   }
 
-  @computed()
-  public computedPosition(): Vector2 {
-    this.requestLayoutUpdate();
-    const box = this.getComputedLayout();
+  /** Move the Yoga box to where the content of this node is. */
+  protected offsetComputedLayout(box: BBox): BBox {
+    return box;
+  }
 
+  /** The box flex gives this node, and its offsets in a layout transition. */
+  @computed()
+  private flexBox(): FlexBox {
+    this.requestLayoutUpdate();
+    const view = this.view()?.layoutTransition() ? this.view() : undefined;
+    const box = this.getComputedLayout();
+    const parent = view && this.parentTransform();
+    return {
+      box,
+      size: box.size,
+      offsets: view?.boxOffsets.get(this),
+      presence: this.inParent(view?.presences.get(this))?.weight,
+      pin: parent ? view.pins.get(parent) : undefined,
+    };
+  }
+
+  private drawnSize(): Vector2 {
+    const {size, offsets} = this.flexBox();
+    return offsets && !this.heldSize() ? offsetBy(size, offsets, 'size') : size;
+  }
+
+  private drawnBox(): BBox {
+    const {box, offsets} = this.flexBox();
+    return offsets
+      ? new BBox(offsetBy(box.position, offsets, 'position'), this.drawnSize())
+      : box;
+  }
+
+  /** The size a frozen layout keeps, or `null` when flex sizes it. */
+  private heldSize(): Vector2 | null {
+    return this.view()?.pins.get(this)?.size ?? null;
+  }
+
+  /** The size `child` had when this layout froze, or `null` when flex sizes it. */
+  private frozenChildSize(child: Layout): Vector2 | null {
+    return this.view()?.pins.get(this)?.children?.get(child) ?? null;
+  }
+
+  public override motionParent(): Node | null {
+    return this.isLayoutRoot() ? this.parent() : this.parentTransform();
+  }
+
+  public override motionBox(): BBox {
+    return this.isLayoutRoot()
+      ? new BBox(super.motionBox().position, this.drawnSize())
+      : this.drawnBox();
+  }
+
+  /** The transition of a node that flex does not place, or `null` when flex places it. */
+  @computed()
+  private freeMotion(): FreeMotion | null {
+    if (!this.isLayoutRoot()) {
+      return null;
+    }
+    const view = this.view();
+    return {
+      offsets: view?.boxOffsets.get(this),
+      presence: this.inParent(view?.presences.get(this))?.weight,
+    };
+  }
+
+  /** The size flex gives this node, which a layout transition does not change. */
+  protected layoutSize(): Vector2 {
+    return this.flexBox().size;
+  }
+
+  /** The position of this node for its `box` in a parent of `parentSize`. */
+  private boxPosition(box: BBox, parentSize?: Vector2): Vector2 {
     const position = new Vector2(
       box.x + box.width / 2 + (box.width / 2) * this.anchor.x(),
       box.y + box.height / 2 + (box.height / 2) * this.anchor.y(),
     );
 
-    const parent = this.parentTransform();
-    if (parent) {
-      const parentBox = parent.getComputedLayout();
-      const parentLayout = parent.yogaNode.getComputedLayout();
-      position.x -= parentBox.x - parentLayout.left + parentBox.width / 2;
-      position.y -= parentBox.y - parentLayout.top + parentBox.height / 2;
+    if (parentSize) {
+      const shift = this.parentTransform()?.offsetComputedLayout(new BBox());
+      position.x -= (shift?.x ?? 0) + parentSize.width / 2;
+      position.y -= (shift?.y ?? 0) + parentSize.height / 2;
     }
 
     return position;
   }
 
   @computed()
+  public computedPosition(): Vector2 {
+    const position = this.boxPosition(
+      this.drawnBox(),
+      this.parentTransform()?.drawnSize(),
+    );
+
+    const {pin} = this.flexBox();
+    if (pin) {
+      const manual = new Vector2(
+        this.x.context.getter(),
+        this.y.context.getter(),
+      );
+      return pin.interpolation(manual, position, 1 - pin.weight());
+    }
+
+    return position;
+  }
+
   protected computedSize(): Vector2 {
-    this.requestLayoutUpdate();
-    return this.getComputedLayout().size;
+    return this.drawnSize();
   }
 
   /**
@@ -1263,19 +1319,9 @@ export class Layout extends Node {
 
   @computed()
   private participatingChildren(): Layout[] {
-    const queue = [...this.children()];
-    const result: Layout[] = [];
-    while (queue.length) {
-      const child = queue.shift();
-      if (child instanceof Layout) {
-        if (child.layoutEnabled()) {
-          result.push(child);
-        }
-      } else if (child) {
-        queue.unshift(...child.children());
-      }
-    }
-    return result;
+    return this.children()
+      .flatMap(child => child.outermostLayouts())
+      .filter(child => child.layoutEnabled());
   }
 
   @computed()
@@ -1535,9 +1581,17 @@ export class Layout extends Node {
   protected applyFlex() {
     const node = this.yogaNode;
 
+    const view = this.view();
+    const exit = this.inParent(view?.exits.get(this))?.box;
+    const held = exit?.size ?? view?.pins.get(this)?.size;
+    const frozen = this.parentTransform()?.frozenChildSize(this) ?? null;
     node.setPositionType(
-      this.isLayoutRoot() ? PositionType.Absolute : PositionType.Relative,
+      exit || this.isLayoutRoot()
+        ? PositionType.Absolute
+        : PositionType.Relative,
     );
+    node.setPosition(Edge.Left, exit ? '50%' : undefined);
+    node.setPosition(Edge.Top, exit ? '50%' : undefined);
 
     const size = this.desiredSize();
     if (isPercent(size.x) || isPercent(size.y)) {
@@ -1545,8 +1599,16 @@ export class Layout extends Node {
       // parent is auto-sized, so this must re-run when the parent's size changes.
       this.parentTransform()?.desiredSize();
     }
-    setYogaDimension(node, 'setWidth', size.x);
-    setYogaDimension(node, 'setHeight', size.y);
+    setYogaDimension(
+      node,
+      'setWidth',
+      held ? held.x : frozen && size.x === null ? frozen.x : size.x,
+    );
+    setYogaDimension(
+      node,
+      'setHeight',
+      held ? held.y : frozen && size.y === null ? frozen.y : size.y,
+    );
     setYogaDimension(node, 'setMaxWidth', this.maxWidth());
     setYogaDimension(node, 'setMinWidth', this.resolvedMinWidth());
     setYogaDimension(node, 'setMaxHeight', this.maxHeight());
@@ -1558,10 +1620,10 @@ export class Layout extends Node {
     setYogaSpacing(
       node,
       'Margin',
-      this.margin.top(),
+      exit ? exit.y : this.margin.top(),
       this.margin.right(),
       this.margin.bottom(),
-      this.margin.left(),
+      exit ? exit.x : this.margin.left(),
     );
     setYogaSpacing(
       node,
@@ -1587,7 +1649,7 @@ export class Layout extends Node {
 
     setYogaGap(node, this.gap.x(), this.gap.y());
 
-    if (this.layoutLockCounter() > 0) {
+    if (this.layoutLockCounter() > 0 || frozen || held) {
       node.setFlexGrow(0);
       node.setFlexShrink(0);
     } else {
@@ -1664,10 +1726,9 @@ export class Layout extends Node {
   }
 
   /**
-   * Remove this node from its parent. With a `duration` and a `Layout`
-   * parent, the call returns a `ThreadGenerator` that scales the node
-   * out as its slot collapses; without one (or with a non-Layout
-   * parent), it behaves like {@link Node.remove} and returns `this`.
+   * Remove this node from its parent. With a `duration`, the call returns a
+   * `ThreadGenerator` that scales the node out as its slot collapses; without
+   * one (or outside a view), it behaves like {@link Node.remove}.
    */
   public override remove(): this;
   public override remove(
@@ -1683,9 +1744,9 @@ export class Layout extends Node {
     if (duration === undefined) {
       return super.remove();
     }
-    const parent = this.parent();
-    if (parent instanceof Layout) {
-      return parent.animateRemove(this, duration, timing, animate);
+    const layout = this.parentTransform();
+    if (layout) {
+      return layout.animateRemove(this, duration, timing, animate);
     }
     super.remove();
     return (function* (): ThreadGenerator {})();
@@ -1712,79 +1773,54 @@ export class Layout extends Node {
     if (nodes.length === 0) {
       return;
     }
-    const layoutNodes: Layout[] = [];
-    for (const n of nodes) {
-      if (n instanceof Layout) layoutNodes.push(n);
-    }
-
-    if (layoutNodes.length !== nodes.length) {
-      super.insert(nodes, index);
-      return;
-    }
-
-    const slots = layoutNodes.map(userNode => {
-      const natural = userNode.size();
-      const wrapper = new Layout({
-        layout: true,
-        width: natural.x,
-        height: natural.y,
-        scale: animate ? 1 : 0,
-      });
-      wrapper.add(userNode);
-      return {userNode, wrapper};
-    });
-
-    const oldSize = new Vector2(this.size());
-    const flexChildren = this.applyLayout();
-    const preWorld = new Map<Layout, Vector2>();
-    for (const child of flexChildren) {
-      preWorld.set(child, child.position.abs());
-    }
-
-    slots.forEach((slot, i) => {
-      const insertIndex = Number.isFinite(index) ? index + i : Infinity;
-      this.insert(slot.wrapper, insertIndex);
-    });
-    this.requestLayoutUpdate();
-
-    const newSize = new Vector2(this.size());
-    const postWorld = new Map<Layout, Vector2>();
-    for (const child of flexChildren) {
-      postWorld.set(child, child.position.abs());
-    }
-
-    // Pin each wrapper at its flex-resolved position before freeze. Once
-    // `layoutChildren` is off, the wrappers become layout roots and `position`
-    // would otherwise fall back to the raw signal default.
-    for (const slot of slots) {
-      slot.wrapper.position.abs(slot.wrapper.position.abs());
-    }
-
-    const animationTasks = slots.map(slot =>
-      animate
-        ? animate(slot.userNode, duration, timing)
-        : slot.wrapper.scale(1, duration, timing),
+    const {presences, exits} = this.view();
+    const entering = nodes.filter(is(Node));
+    const records = entering.flatMap(root =>
+      root.outermostLayouts().map(child => ({
+        child,
+        weight: createSignal(
+          animate
+            ? 1
+            : (child.inParent(presences.get(child))?.weight() ??
+                (root.parent() ? 1 : 0)),
+        ),
+      })),
     );
 
+    const scope = new Set(this.motionScope());
+    for (const root of entering) {
+      const parent = root.parent();
+      if (parent) {
+        [root, ...root.findAll(() => true), ...parent.flexTree()].forEach(
+          node => scope.add(node),
+        );
+      }
+    }
+
+    const motion = this.offsetLayout(scope, () => {
+      super.insert(nodes, index);
+      for (const {child, weight} of records) {
+        presences.set(child, {parent: child.parent() ?? this, weight});
+        exits.delete(child);
+      }
+    });
+
     try {
-      yield* this.runFreezeThawTween(
-        flexChildren,
-        preWorld,
-        postWorld,
-        oldSize,
-        newSize,
-        duration,
-        timing,
-        Vector2.lerp,
-        animationTasks,
+      yield* all(
+        motion.progress(1, duration, timing),
+        ...records.map(({child, weight}) =>
+          animate
+            ? animate(child, duration, timing)
+            : weight(1, duration, timing),
+        ),
       );
     } finally {
-      for (const slot of slots) {
-        const wrapperIndex = this.children().indexOf(slot.wrapper);
-        if (wrapperIndex >= 0) {
-          this.insert(slot.userNode, wrapperIndex);
-          slot.wrapper.remove();
+      motion.release();
+      for (const {child, weight} of records) {
+        if (presences.get(child)?.weight === weight) {
+          presences.delete(child);
         }
+        weight.context.dispose();
       }
     }
   }
@@ -1796,56 +1832,70 @@ export class Layout extends Node {
     timing: TimingFunction = easeInOutCubic,
     animate?: LayoutAnimateCallback,
   ): ThreadGenerator {
-    const oldSize = new Vector2(this.size());
-    const flexChildren = this.applyLayout().filter(c => c !== node);
-    const preWorld = new Map<Layout, Vector2>();
-    for (const child of flexChildren) {
-      preWorld.set(child, child.position.abs());
-    }
+    const {presences, exits} = this.view();
+    const parent = node.parent() ?? this;
+    const presence = {parent, weight: createSignal(node.presence())};
+    const box = node.flowBox();
+    const exit = box && {parent, box};
 
-    const natural = node.size();
-    const removalIndex = this.children().indexOf(node);
-    const wrapper = new Layout({
-      layout: true,
-      width: natural.x,
-      height: natural.y,
+    const motion = this.offsetLayout(this.motionScope(), () => {
+      presences.set(node, presence);
+      if (exit) {
+        exits.set(node, exit);
+      }
     });
-    node.remove();
-    this.insert(wrapper, removalIndex);
-    wrapper.add(node);
-
-    // Pin at the flex-resolved position before pulling out of flex; otherwise
-    // `position` falls back to the raw signal default once `layoutSelf` is off.
-    wrapper.position.abs(wrapper.position.abs());
-    wrapper.layoutSelf(false);
-    this.requestLayoutUpdate();
-
-    const newSize = new Vector2(this.size());
-    const postWorld = new Map<Layout, Vector2>();
-    for (const child of flexChildren) {
-      postWorld.set(child, child.position.abs());
-    }
-
-    const animationTask = animate
-      ? animate(node, duration, timing)
-      : wrapper.scale(0, duration, timing);
 
     try {
-      yield* this.runFreezeThawTween(
-        flexChildren,
-        preWorld,
-        postWorld,
-        oldSize,
-        newSize,
-        duration,
-        timing,
-        Vector2.lerp,
-        [animationTask],
+      yield* all(
+        motion.progress(1, duration, timing),
+        animate
+          ? animate(node, duration, timing)
+          : presence.weight(0, duration, timing),
       );
     } finally {
-      node.remove();
-      wrapper.remove();
+      motion.release();
+      if (presences.get(node) === presence) {
+        presences.delete(node);
+        if (exits.get(node) === exit) {
+          exits.delete(node);
+        }
+        if (node.parent() === parent) {
+          node.remove();
+        }
+      }
+      presence.weight.context.dispose();
     }
+  }
+
+  /** The scale this node is drawn with as a child that enters or leaves. */
+  private presence(): number {
+    return (
+      this.inParent(this.view().presences.get(this))?.weight() ??
+      (this.parent() ? 1 : 0)
+    );
+  }
+
+  /** `entry` while this node is still in the parent it belongs to. */
+  private inParent<T extends {readonly parent: Node}>(
+    entry: T | undefined,
+  ): T | undefined {
+    return entry?.parent === this.parent() ? entry : undefined;
+  }
+
+  /** The Yoga box of this node from the center of the parent that places it. */
+  private flowBox(): BBox | null {
+    this.requestLayoutUpdate();
+    const parent = this.isLayoutRoot() ? null : this.yogaNode.getParent();
+    if (!parent) {
+      return null;
+    }
+    const box = this.yogaNode.getComputedLayout();
+    return new BBox(
+      box.left - parent.getComputedWidth() / 2,
+      box.top - parent.getComputedHeight() / 2,
+      box.width,
+      box.height,
+    );
   }
 
   /**
@@ -1868,180 +1918,220 @@ export class Layout extends Node {
     timing: TimingFunction = easeInOutCubic,
     interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
   ): ThreadGenerator {
-    const flexChildren = this.applyLayout();
-    const preWorld = new Map<Layout, Vector2>();
-    for (const child of flexChildren) {
-      preWorld.set(child, child.position.abs());
-    }
-    const oldSize = new Vector2(this.size());
-
-    mutator(this);
-    this.requestLayoutUpdate();
-    const postWorld = new Map<Layout, Vector2>();
-    for (const child of flexChildren) {
-      postWorld.set(child, child.position.abs());
-    }
-    const newSize = new Vector2(this.size());
-
-    yield* this.runFreezeThawTween(
-      flexChildren,
-      preWorld,
-      postWorld,
-      oldSize,
-      newSize,
+    let changed: LayoutLeaf[] = [];
+    yield* runHeld(
+      this.layoutMotion(() => changed),
+      () => {
+        const all = this.layoutLeaves();
+        const before = all.map(leaf => leaf.context.raw());
+        mutator(this);
+        changed = all.filter(
+          (leaf, index) => leaf.context.raw() !== before[index],
+        );
+      },
       duration,
       timing,
       interpolation,
     );
   }
 
-  @threadable()
-  protected *runFreezeThawTween(
-    flexChildren: Layout[],
-    preWorld: Map<Layout, Vector2>,
-    postWorld: Map<Layout, Vector2>,
-    oldSize: Vector2,
-    newSize: Vector2,
-    duration: number,
-    timing: TimingFunction,
-    interpolation: InterpolationFunction<Vector2>,
-    additionalTasks: ThreadGenerator[] = [],
-  ): ThreadGenerator {
-    for (const child of flexChildren) {
-      const pre = preWorld.get(child);
-      if (pre) child.position.abs(pre);
-    }
-    const savedLayoutChildren = this.layoutChildren.context.raw();
-    const savedWidth = this.width.context.raw();
-    const savedHeight = this.height.context.raw();
-    this.layoutChildren(false);
-    this.lockLayout();
-    this.size(oldSize);
+  /** Move the layout from where it is drawn to where a write of `properties` puts it, taking over older tweens of them. */
+  private layoutMotion(
+    properties: () => LayoutLeaf[],
+  ): HeldMotion<LayoutStarts, Vector2> {
+    return {
+      capture: () => ({
+        nodes: captureNodes(this.motionScope()),
+        resting: new Map(
+          properties()
+            .filter(property => !this.propertyTweens.has(property))
+            .map(property => [property, property.context.raw()]),
+        ),
+      }),
+      plan: ({nodes, resting}, progress, interpolation = Vector2.lerp) => {
+        const written = properties();
+        this.takeOver(written);
+        written
+          .filter(
+            property =>
+              !resting.has(property) ||
+              property.context.raw() !== resting.get(property),
+          )
+          .forEach(property => this.propertyTweens.set(property, progress));
+        offsetFrom(this.view(), this, nodes, progress, interpolation);
+      },
+      release: progress => {
+        this.view().boxOffsets.release(progress);
+        this.forgetTween(progress);
+      },
+      releaseAll: () => this.takeOver(properties()),
+    };
+  }
 
-    try {
-      yield* all(
-        tween(duration, t => {
-          const progress = timing(t);
-          this.size(interpolation(oldSize, newSize, progress));
-          for (const child of flexChildren) {
-            const pre = preWorld.get(child);
-            const post = postWorld.get(child);
-            if (pre && post) {
-              child.position.abs(interpolation(pre, post, progress));
-            }
-          }
-        }),
-        ...additionalTasks,
+  /** End the motion of older tweens of `properties`; a tween keeps the axis its other properties still move. */
+  private takeOver(properties: LayoutLeaf[]) {
+    const owners = new Set(
+      properties.flatMap(property => this.propertyTweens.get(property) ?? []),
+    );
+    if (owners.size === 0) return;
+    properties.forEach(property => this.propertyTweens.delete(property));
+    const {boxOffsets} = this.view();
+    for (const owner of owners) {
+      const axes = new Set(
+        [...this.propertyTweens]
+          .filter(([, progress]) => progress === owner)
+          .map(([property]) => this.leafAxis(property)),
       );
-    } finally {
-      this.releaseLayout();
-      if (savedWidth === undefined) {
-        this.width.context.reset();
-      } else {
-        this.width.context.setter(savedWidth);
+      if (axes.size === 0) {
+        boxOffsets.release(owner);
+        this.forgetTween(owner);
+        continue;
       }
-      if (savedHeight === undefined) {
-        this.height.context.reset();
-      } else {
-        this.height.context.setter(savedHeight);
-      }
-      if (savedLayoutChildren === undefined) {
-        this.layoutChildren.context.reset();
-      } else {
-        this.layoutChildren.context.setter(savedLayoutChildren);
+      if (axes.size > 1) continue;
+      const [axis] = axes;
+      for (const node of boxOffsets.keys()) {
+        const entries = boxOffsets.entries(node);
+        if (entries.some(offset => offset.progress === owner)) {
+          boxOffsets.set(
+            node,
+            entries.map(offset =>
+              offset.progress === owner ? alongAxis(offset, axis) : offset,
+            ),
+          );
+        }
       }
     }
   }
 
+  private layoutLeaves(): LayoutLeaf[] {
+    return [
+      this.size.x,
+      this.size.y,
+      this.gap.x,
+      this.gap.y,
+      ...leaves(this.padding),
+      ...leaves(this.margin),
+    ];
+  }
+
+  /** The axis that `leaf` of `size`, `padding`, `margin` or `gap` moves along. */
+  private leafAxis(leaf: LayoutLeaf): 'x' | 'y' {
+    const horizontal = new Set<LayoutLeaf>([
+      this.size.x,
+      this.gap.x,
+      ...[this.padding, this.margin].flatMap(spacing => [
+        ...leaves(spacing, 'left'),
+        ...leaves(spacing, 'right'),
+      ]),
+    ]);
+    return horizontal.has(leaf) ? 'x' : 'y';
+  }
+
+  private forgetTween(progress: SimpleSignal<number>) {
+    for (const [property, owner] of this.propertyTweens) {
+      if (owner === progress) this.propertyTweens.delete(property);
+    }
+  }
+
+  /** Offset each of `nodes` that `mutator` moves back to where it was drawn. @internal */
+  public offsetLayout(
+    nodes: Iterable<Node>,
+    mutator: () => void,
+    interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
+  ): {progress: SimpleSignal<number>; release: () => void} {
+    return offsetNodes(this.view(), this, nodes, mutator, interpolation);
+  }
+
+  public override outermostLayouts(): Layout[] {
+    return [this];
+  }
+
+  public override flexPlacement(): FlexPlacement | null {
+    return this.canLayoutChildren()
+      ? {
+          children: this.applyLayout(),
+          axis: isRowDirection(this.direction()) ? 'x' : 'y',
+        }
+      : null;
+  }
+
+  /** The flex tree this layout is in. @internal */
+  public override flexTree(): Layout[] {
+    const root = this.layoutRoot();
+    const nodes: Layout[] = [root];
+    root.walkFlexTree(child => nodes.push(child));
+    return nodes;
+  }
+
+  /** The nodes a transition of this layout can move: its flex tree and all nodes below it. */
+  private motionScope(): Node[] {
+    return [...this.flexTree(), ...this.findAll(() => true)];
+  }
+
+  private layoutRoot(): Layout {
+    return this.isLayoutRoot()
+      ? this
+      : (this.parentTransform()?.layoutRoot() ?? this);
+  }
+
   /**
-   * Snap each laid-out child to its current visual position, then disable
-   * `layoutChildren`. Pair with {@link thawLayout} to bring children back
-   * under flex.
+   * Hold this node and its children as drawn until {@link thawLayout}.
+   *
+   * @example
+   * ```tsx
+   * row().freezeLayout();
+   * yield* child().position([0, -200], 1);
+   * yield* row().thawLayout(1);
+   * ```
    */
   public freezeLayout(): void {
-    for (const child of this.applyLayout()) {
-      child.position(child.computedPosition());
+    if (!this.canLayoutChildren()) {
+      return;
     }
-    this.layoutChildren(false);
+    const size = this.drawnSize();
+    const children = new Map<Layout, Vector2>();
+    for (const child of this.applyLayout()) {
+      child.position(child.position());
+      children.set(child, child.size());
+    }
+    this.view().pins.set(this, {
+      weight: () => 1,
+      interpolation: Vector2.lerp,
+      size,
+      children,
+    });
   }
 
-  /**
-   * Re-enable `layoutChildren` and animate each child from its manual
-   * position to wherever the flex layout now places it.
-   */
+  /** Release a frozen layout: children and size move to what flex gives. */
   @threadable()
   public *thawLayout(
     duration: number,
     timing: TimingFunction = easeInOutCubic,
     interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
   ): ThreadGenerator {
-    const children = this.applyLayout();
-    const pre = snapshotPositions(children);
-    this.layoutChildren(true);
-    this.requestLayoutUpdate();
-    const post = snapshotPositions(children);
-    const inverted = invertPositions(pre, post);
-    yield* playInverted(inverted, duration, timing, interpolation);
-  }
-
-  /**
-   * Move this Layout into a new parent, smoothly shrinking the slot in
-   * the old parent and growing the slot in the new parent.
-   */
-  @threadable()
-  public override *transitionTo(
-    newParent: Node,
-    indexOrDuration: number,
-    durationOrTiming?: number | TimingFunction,
-    timing: TimingFunction = easeInOutCubic,
-    interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
-  ): ThreadGenerator {
-    yield* runTransitionTo(
-      this,
-      newParent,
-      indexOrDuration,
-      durationOrTiming,
-      timing,
+    const {pins} = this.view();
+    const frozen = pins.get(this);
+    if (!frozen) {
+      return;
+    }
+    const weight = createSignal(frozen.weight());
+    const pin = {weight, interpolation, size: null, children: null};
+    const motion = this.offsetLayout(
+      this.motionScope(),
+      () => pins.set(this, pin),
       interpolation,
     );
-  }
-
-  /**
-   * Cross-fade this Layout into another node. Detaches from the parent's
-   * flex layout for the duration of the tween so the slot collapses
-   * immediately and siblings glide via FLIP.
-   */
-  @threadable()
-  public override *morphTo(
-    other: Node,
-    duration: number,
-    timing: TimingFunction = easeInOutCubic,
-    interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
-  ): ThreadGenerator {
-    const startWorld = this.position.abs();
-    const siblings = affectedLayouts(this).filter(n => n !== this);
-    const pre = snapshotPositions(siblings);
-
-    const savedLayoutSelf = this.layoutSelf.context.raw();
-    this.layoutSelf(false);
-    if (this.parent()) {
-      this.position.abs(startWorld);
-    }
-
-    const post = snapshotPositions(siblings);
-    const inverted = invertPositions(pre, post);
-
     try {
       yield* all(
-        super.morphTo(other, duration, timing, interpolation),
-        playInverted(inverted, duration, timing, interpolation),
+        motion.progress(1, duration, timing),
+        weight(0, duration, timing),
       );
     } finally {
-      if (savedLayoutSelf === undefined) {
-        this.layoutSelf.context.reset();
-      } else {
-        this.layoutSelf.context.setter(savedLayoutSelf);
+      motion.release();
+      if (pins.get(this) === pin) {
+        pins.delete(this);
       }
+      weight.context.dispose();
     }
   }
 
@@ -2050,6 +2140,9 @@ export class Layout extends Node {
       return;
     }
     super.dispose();
+    this.view()?.presences.delete(this);
+    this.view()?.exits.delete(this);
+    this.view()?.pins.delete(this);
     this.layoutLockCounter?.context.dispose();
     if (this.yogaNode) {
       this.yogaNode.free();

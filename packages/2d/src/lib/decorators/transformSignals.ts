@@ -574,6 +574,10 @@ export class LayoutPositionSignalContext<
   public override toSignal(): LayoutPositionSignal<TOwner> {
     return this.invokable;
   }
+
+  protected override defaultValue(): SignalValue<PossibleVector2> {
+    return Vector2.zero;
+  }
 }
 
 /**

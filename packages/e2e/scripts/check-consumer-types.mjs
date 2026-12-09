@@ -2,6 +2,7 @@
 import {execFileSync} from 'node:child_process';
 import {
   cpSync,
+  existsSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
@@ -24,6 +25,7 @@ const exec = (command, args, options) =>
 
 const publishedPackages = readdirSync(packagesDir)
   .map(name => join(packagesDir, name))
+  .filter(dir => existsSync(join(dir, 'package.json')))
   .filter(dir => {
     const manifest = JSON.parse(
       readFileSync(join(dir, 'package.json'), 'utf8'),

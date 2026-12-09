@@ -74,3 +74,24 @@ export function countForeground(
   }
   return count;
 }
+
+/** The box around every dark pixel, or null when there is none. */
+export function inkBox(image: PNG): Region | null {
+  let left = image.width;
+  let top = image.height;
+  let right = -1;
+  let bottom = -1;
+  for (let y = 0; y < image.height; y++) {
+    for (let x = 0; x < image.width; x++) {
+      if (pixelAt(image, x, y).r < 247) {
+        left = Math.min(left, x);
+        top = Math.min(top, y);
+        right = Math.max(right, x);
+        bottom = Math.max(bottom, y);
+      }
+    }
+  }
+  return right < 0
+    ? null
+    : {x: left, y: top, width: right - left + 1, height: bottom - top + 1};
+}

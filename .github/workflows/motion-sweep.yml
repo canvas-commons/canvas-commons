@@ -1,0 +1,62 @@
+name: Motion Sweep
+
+on:
+  pull_request:
+    paths:
+      - packages/2d/src/**
+      - packages/core/src/**
+      - packages/e2e/src/motion-invariants.test.ts
+      - packages/e2e/src/helpers/**
+      - packages/e2e/tests/scenes/motion-invariants/**
+      - packages/e2e/tests/projects/motion-invariants.ts
+      - packages/e2e/package.json
+      - package.json
+      - .github/workflows/motion-sweep.yml
+  workflow_dispatch: {}
+
+permissions: {}
+
+env:
+  HUSKY: 0
+
+jobs:
+  playwright-version:
+    name: Resolve Playwright version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      playwright-version: ${{ steps.resolve.outputs.playwright-version }}
+    steps:
+      - uses: step-security/harden-runner@dc2769abcc0fcfbadfc1df54081c1608579ef6b2 # v2.22.2
+        with:
+          egress-policy: audit
+          disable-sudo: true
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: resolve
+        uses: atos-actions/get-playwright-version@6ef8e085954163f7c20645527a5542f5ca619cd2 # v2.0.23
+  sweep:
+    name: Motion sweep
+    needs: playwright-version
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    container:
+      image: mcr.microsoft.com/playwright:${{ needs.playwright-version.outputs.playwright-version }}-jammy
+    steps:
+      # harden-runner doesn't run inside container jobs; rely on the playwright-version job's audit.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build
+      - run: xvfb-run -a pnpm run e2e:sweep
+        env:
+          HOME: /root

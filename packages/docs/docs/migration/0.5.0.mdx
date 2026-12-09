@@ -113,16 +113,37 @@ rect().padding(() => inset());
 yield* inset(40, 1);
 ```
 
+### `save()` keeps the declared size
+
+0.4.0: `save()` on a layout stores the size it is drawn at, in pixels. 0.5.0:
+`save()` stores the declared size, so a percent size stays a percent, and
+`restore()` resolves it against the parent as it is then. To restore the pixels,
+save them:
+
+```ts
+const state = {...rect.getState(), size: rect.size()};
+rect.applyState(state);
+```
+
 ### The interpolation argument of a tween
 
 0.5.0: the interpolation function, the fourth argument of a tween, does this:
 
-| Tween                                         | Interpolation function  |
-| --------------------------------------------- | ----------------------- |
-| `size`                                        | Blends the drawn offset |
-| `width`, `height`, `padding`, `margin`, `gap` | Ignored                 |
-| `Code.code`, `Code.selection`                 | Ignored                 |
-| `Latex.tex`, `SVG.svg`                        | Ignored                 |
+| Tween                                         | Interpolation function              |
+| --------------------------------------------- | ----------------------------------- |
+| `size`                                        | Blends the drawn offset             |
+| `width`, `height`, `padding`, `margin`, `gap` | Ignored                             |
+| `Code.code`, `Code.selection`                 | Ignored                             |
+| `Latex.tex`, `SVG.svg`                        | Ignored                             |
+| `Txt.text`                                    | Interpolates the text on each frame |
+
+### Overlapping tweens of one signal
+
+0.4.0: when two tweens of one signal overlap, both write on every frame, and an
+older tween that ends after a newer one leaves the signal part of the way to its
+own target. 0.5.0: a tween that starts later takes over the signal, and the
+older tween stops writing. To move one property toward two targets at once,
+tween two signals and combine them in a computed value.
 
 ### `Code` edits end in the target code
 
@@ -131,37 +152,40 @@ that is drawn in the middle of an edit. 0.5.0: they read the code the edit ends
 with. A range found during an edit applies to the target code. To find a range
 in the code before an edit, look it up before the edit starts:
 
+{/* prettier-ignore */}
 ```ts
 // 0.4.0
-yield * code().code('const title = 1;', 1);
+yield* code().code('const title = 1;', 1);
 const range = code().findFirstRange('name'); // read mid-edit
 // 0.5.0
 const range = code().findFirstRange('name');
-yield * code().code('const title = 1;', 1);
+yield* code().code('const title = 1;', 1);
 ```
 
 `CodeCursor` and `extractRange` are removed. To change a range, give it to
 `replace`, `insert` or `remove`:
 
+{/* prettier-ignore */}
 ```ts
 // 0.4.0
 const [fragments, index] = extractRange(range, tags);
 // 0.5.0
-yield * code().code.replace(range, 'new code', 0.6);
+yield* code().code.replace(range, 'new code', 0.6);
 ```
 
 A `CodeScope` you build by hand draws the `after` side of each fragment, and its
 `progress` is not read. To animate the change, start with the old code and run
 an edit:
 
+{/* prettier-ignore */}
 ```tsx
 // 0.4.0
 const progress = createSignal(0);
 <Code code={{progress, fragments: ['let x = ', replace('old', 'new'), ';']}} />;
-yield * progress(1, 1);
+yield* progress(1, 1);
 // 0.5.0
 <Code ref={code} code="let x = old;" />;
-yield * code().code.edit(1)`let x = ${replace('old', 'new')};`;
+yield* code().code.edit(1)`let x = ${replace('old', 'new')};`;
 ```
 
 ### `Code` draw hooks
@@ -199,12 +223,13 @@ three more required fields: `scale`, `reveal` and `unit`.
 ### `Code` selection tween
 
 0.4.0: the `Code.oldSelection` field and the `Code.selectionProgress` signal
-hold the state of a selection tween. 0.5.0: both are removed. `selection` holds
-the target, and a cancelled or overlapping `selection(value, duration)` tween
-leaves no half state, and a plain `selection(value)` during the tween ends it.
-The protected `tweenSelection` is removed. Read the old selection before the
+hold the state of a selection tween. 0.5.0: both are removed, and so is the
+protected `tweenSelection`. `selection` holds the target. A cancelled or
+overlapping `selection(value, duration)` tween leaves no half state. A plain
+`selection(value)` during the tween ends it. Read the old selection before the
 tween, and tween a signal of your own beside it for the progress:
 
+{/* prettier-ignore */}
 ```ts
 // 0.4.0
 yield code().selection(lines(2), 1);
@@ -213,7 +238,7 @@ const progress = code().selectionProgress();
 // 0.5.0
 const from = code().selection();
 const progress = createSignal(0);
-yield * all(code().selection(lines(2), 1), progress(1, 1));
+yield* all(code().selection(lines(2), 1), progress(1, 1));
 ```
 
 ### `Code` signals outside a `Code` node
@@ -234,43 +259,104 @@ const signal = code.createSignal('');
 
 ### `Code` edits run in phases
 
-0.4.0: kept code glides over the whole edit while changed code fades out in the
-first half and in in the second, all on `easeInOutCubic` progress. 0.5.0:
-changed code fades out, kept code and the box slide, then new code fades in, and
-each phase has its own timing. Pass `phases` to an edit or to `transitions` to
-change them; see [Phases](/docs/code#phases).
+0.4.0: kept code glides over the whole edit. Changed code fades out in the first
+half and in in the second, all on `easeInOutCubic` progress. 0.5.0: changed code
+fades out, kept code and the box slide, then new code fades in. Each phase has
+its own timing. Pass `phases` to an edit or to `transitions` to change them. See
+[Phases](/docs/code#phases).
 
-### Diffed `Code` edits move text
+### `edit` templates run against the code in the node
+
+0.4.0: `code.edit(duration)` draws the `insert`, `replace` and `remove`
+fragments of its template, whatever code the node holds. 0.5.0: the old side of
+the template must match the code in the node. If it does not, the edit diffs the
+code in the node against the new side of the template. Set the old code first:
+
+{/* prettier-ignore */}
+```ts
+code().code('let x = old;');
+yield* code().code.edit(1)`let x = ${replace('old', 'new')};`;
+```
+
+### `code.context.tweener` is not overridden
+
+0.4.0: `CodeSignalContext.tweener(value, duration, timingFunction)` tweens the
+code. 0.5.0: the context inherits `tweener`, which also needs an interpolation
+function. Call the signal:
+
+{/* prettier-ignore */}
+```ts
+// 0.4.0
+yield* code().code.context.tweener('new', 1, linear);
+// 0.5.0
+yield* code().code('new', 1, linear);
+```
+
+### Diffed `Code` and `Txt` edits move text
 
 0.4.0: text that a diffed tween removes in one place and inserts in another
 fades out and in. 0.5.0: it moves to its new place. To keep the fade, give a
 node or one edit the `ReplacingDiffer`:
 
+{/* prettier-ignore */}
 ```tsx
 <Code differ={ReplacingDiffer} />;
-yield * code().code.edit(1, {differ: ReplacingDiffer})`f(b, a);`;
+<Txt differ={ReplacingDiffer} />;
+yield* code().code.edit(1, {differ: ReplacingDiffer})`f(b, a);`;
+```
+
+### `Txt` text tweens are edits
+
+0.4.0: `text(value, duration)` types the new text over the old one. The text
+does not wrap during the tween unless the node has a fixed width. 0.5.0: it
+types the same characters as one edit, like `text.edit`. `text()` holds the
+target from the first frame. Each line typed so far keeps the breaks it ends
+with. A cancelled tween ends at the target, and a clone copies the target. A
+custom interpolation function writes the interpolated string on each frame, as
+in 0.4.0. The protected `Txt.tweenText` is removed, and the `text` signal runs
+the tween.
+
+### `Txt` padding
+
+0.4.0: the text of a `Txt` with `padding` is drawn up and left of its place, by
+the padding. 0.5.0: it is drawn inside the padding. Remove an offset that a
+scene adds to correct the 0.4.0 position:
+
+```tsx
+// 0.4.0
+<Txt padding={20} x={20} y={20} text="VALUE" />
+// 0.5.0
+<Txt padding={20} text="VALUE" />
+```
+
+### Nested `Txt` transforms
+
+0.4.0: the root `Txt` draws the text of a nested `Txt` and ignores its `x`, `y`,
+`rotation` and `scale`. 0.5.0: the text of a nested `Txt` is drawn under its own
+transform, and the line does not make room for it. Remove a transform that had
+no effect. Use `fontSize` to change the space the text takes in the line:
+
+```tsx
+// 0.4.0: B is drawn at the size of A and C
+<Txt>A<Txt scale={2}>B</Txt>C</Txt>
+// 0.5.0: B is twice as large and takes twice the space
+<Txt fontSize={48}>A<Txt fontSize={96}>B</Txt>C</Txt>
 ```
 
 ### `Latex` subclasses
 
-0.4.0: a subclass of `Latex` can override the protected `texToSvg` and
-`parseSVG`, and call `tweenTex`. 0.5.0: `texToSvg` and `tweenTex` are removed,
-and `Latex` does not call `parseSVG`. Move the work into the `tex` of the
-formula, or into the `LatexTransitions` hooks of `fragmentTransition`:
+0.4.0: a subclass of `Latex` can override the protected `texToSvg` and call
+`tweenTex`. 0.5.0: both are removed. Change the `tex` of the formula instead:
 
 ```tsx
 // 0.4.0
 class MyLatex extends Latex {
-  protected override buildShape(data: SVGShapeData) {
-    return super.buildShape(data);
+  protected override texToSvg(subTexs: string[]) {
+    return super.texToSvg(subTexs.map(expandMacros));
   }
 }
 // 0.5.0
-<Latex
-  fragmentTransition={{
-    incoming: (pose, progress) => ({...pose, opacity: progress}),
-  }}
-/>;
+<Latex tex={() => expandMacros(source())} />;
 ```
 
 ### `SVG` subclasses
@@ -303,6 +389,19 @@ class MySVG extends SVG {
   }
 }
 ```
+
+### Nested `<svg>` viewports
+
+0.4.0: the content of a nested `<svg>` is scaled by its `viewBox` and is not
+clipped. 0.5.0: the nested `<svg>` is sized by its `x`, `y`, `width` and
+`height`, and clips its content unless its `overflow` is `visible` or `auto`.
+Remove a workaround that sizes or crops the content by hand.
+
+### `Code.getPointBBox()` stays on the line
+
+0.4.0: `getPointBBox()` can return the box of a character on an earlier line
+when the line of the point has no code before it. 0.5.0: it returns the box on
+the line of the point.
 
 ### `Latex` fade timing
 
@@ -361,3 +460,9 @@ of each fragment:
 
 Code that walks the children of a `Latex` node finds one more level: first the
 fragment, then its glyphs.
+
+### `fragmentTransition` starts empty
+
+0.4.0: `fragmentTransition()` returns `'morph'` on a new `Latex`. 0.5.0: it
+returns `{}`, and the node uses `Latex.defaultTransitions`, which pair glyphs
+the same way.

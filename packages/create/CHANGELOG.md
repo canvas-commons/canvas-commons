@@ -1,5 +1,16 @@
 # Change Log
 
+## 0.5.0
+
+### Patch Changes
+
+- [#241](https://github.com/canvas-commons/canvas-commons/pull/241) [`3ffde62`](https://github.com/canvas-commons/canvas-commons/commit/3ffde628b5cdfaec3e7f0b238a732de8422632b0) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Color the CLI output with Node's built-in `util.styleText`. The CLI requires
+  Node 20.12, or 21.7 or newer.
+
+- [#285](https://github.com/canvas-commons/canvas-commons/pull/285) [`847d58c`](https://github.com/canvas-commons/canvas-commons/commit/847d58cd38c022b13b07d03dd474cdec5d42fd2c) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Fix `tsc` errors in fresh TypeScript projects without `skipLibCheck`. Core now
+  depends on `@types/chroma-js` and declares asset modules with `export default`.
+  The TypeScript template no longer loads every `@types` package implicitly.
+
 ## 0.4.0
 
 ### Patch Changes

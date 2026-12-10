@@ -25,10 +25,7 @@ export interface BoxOffset extends BoxDelta {
   readonly interpolation: InterpolationFunction<Vector2>;
 }
 
-/**
- * How far a layout draws its children at their own positions. While `size` is
- * set, flex measures the layout at that size and its children at `children`.
- */
+/** A layout held at `size`, with its children at `children`. */
 export interface LayoutPin {
   readonly weight: () => number;
   readonly interpolation: InterpolationFunction<Vector2>;
@@ -100,10 +97,9 @@ export function offsetBy(
 }
 
 /** A rotation, a scale factor and a shear that decay as `progress` reaches 1. */
-export type TurnOffset = Pick<
-  BoxOffset,
-  'rotation' | 'scale' | 'shear' | 'progress'
->;
+export type TurnOffset = Pick<BoxOffset, 'rotation' | 'scale' | 'shear'> & {
+  readonly progress: () => number;
+};
 
 /** What is left of the rotation, the scale factor and the shear of each offset. */
 export function offsetTurn(

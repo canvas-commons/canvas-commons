@@ -26,6 +26,10 @@ export const testFrames: Record<string, TestFrame[]> = {
     {frame: 420, label: 'morph-return'},
     {frame: -1, label: 'final'},
   ],
+  'svg-clone': [
+    {frame: 0, label: 'initial'},
+    {frame: -1, label: 'final'},
+  ],
   'tex-fragments': [
     {frame: 0, label: 'initial'},
     {frame: 48, label: 'morph-glyphs'},

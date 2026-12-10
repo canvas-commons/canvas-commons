@@ -1,17 +1,11 @@
-import {
-  Color,
-  ThreadGenerator,
-  TimingFunction,
-  all,
-  linear,
-  waitFor,
-} from '@canvas-commons/core';
+import {Color, Vector2, waitFor} from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
 import {Path} from '../Path';
-import {SVG} from '../SVG';
+import {SVG, SVGDocumentData} from '../SVG';
 import {ShapeProps} from '../Shape';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
+import {add} from './sceneFixtures';
 
 // jsdom builds SVG children as plain SVGElement, so the parser cannot run here.
 class TestSVG extends SVG {
@@ -26,17 +20,36 @@ class TestSVG extends SVG {
     return SVG.getElementStyle(element, inherited);
   }
 
-  public transformer(
-    from: Path,
-    to: Path,
-    duration: number,
-    timing: TimingFunction,
-  ): ThreadGenerator[] {
-    return [...this.generateTransformer(from, to, duration, timing)];
+  public transform(from: Path, to: Path, at: () => number) {
+    this.transformWith(from, to, at);
   }
 }
 
 const LINE = 'M0,0L1,1';
+const SQUARE = 'M0,0L4,0L4,4L0,4Z';
+
+function documentOf(...shapes: [string, number][]): SVGDocumentData {
+  return {
+    size: new Vector2(40, 40),
+    nodes: shapes.map(([id, x]) => ({
+      id,
+      kind: 'path',
+      props: {data: SQUARE, position: [x, 0]},
+    })),
+  };
+}
+
+const DOCUMENTS: Record<string, SVGDocumentData> = {
+  a: documentOf(['kept', 0], ['square', 20]),
+  b: documentOf(['kept', 10], ['square', 30]),
+  c: documentOf(['kept', 5]),
+};
+
+class DataSVG extends SVG {
+  protected override parseSVG(svg: string) {
+    return this.buildDocument(DOCUMENTS[svg]);
+  }
+}
 const SHEAR = new DOMMatrix([
   0.78614, -0.841244, 1.09524, 0.355194, 41.93412, 519.419,
 ]);
@@ -133,19 +146,31 @@ describe('SVG', () => {
 
   describe('morphing', () => {
     it(
-      'interpolates the skew of a sheared child',
+      'brings back a shape that an overlapping morph removed',
       generatorTest(function* () {
-        const svg = new TestSVG({svg: '<svg viewBox="0 0 1 1"></svg>'});
-        const from = shape(SHEAR);
-        const start = from.skew.x();
-
-        expect(start).not.toBe(0);
-
-        yield all(...svg.transformer(from, new Path({data: LINE}), 1, linear));
+        const svg = new DataSVG({svg: 'a'});
+        add(svg);
+        yield svg.svg('b', 1);
         yield* waitFor(0.5);
+        yield svg.svg('c', 1);
+        yield* waitFor(0.6);
+        yield* svg.svg('a', 1);
 
-        expect(from.skew.x()).toBeCloseTo(start / 2, 3);
+        const [square] = svg.getChildrenById('square');
+        expect(square.position.x()).toBe(20);
       }),
     );
+
+    it('interpolates the skew of a sheared child', () => {
+      const svg = new TestSVG({svg: '<svg viewBox="0 0 1 1"></svg>'});
+      const from = shape(SHEAR);
+      const start = from.skew.x();
+
+      expect(start).not.toBe(0);
+
+      svg.transform(from, new Path({data: LINE}), () => 0.5);
+
+      expect(from.skew.x()).toBeCloseTo(start / 2, 3);
+    });
   });
 });

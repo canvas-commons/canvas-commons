@@ -1,153 +1,113 @@
 import {
   BBox,
+  Computed,
+  HeldMotion,
+  PossibleVector2,
   SerializedVector2,
   Signal,
   SignalValue,
   SimpleSignal,
-  ThreadGenerator,
   TimingFunction,
   Vector2,
-  all,
-  delay,
+  clampRemap,
+  createComputed,
+  createMotionStack,
+  createSignal,
   easeInOutCubic,
   lazy,
+  map,
+  runHeld,
   threadable,
+  unwrap,
   useLogger,
 } from '@canvas-commons/core';
-import {liteAdaptor} from 'mathjax-full/js/adaptors/liteAdaptor.js';
-import {RegisterHTMLHandler} from 'mathjax-full/js/handlers/html.js';
-import {TeX} from 'mathjax-full/js/input/tex.js';
-import {AllPackages} from 'mathjax-full/js/input/tex/AllPackages.js';
-import {mathjax} from 'mathjax-full/js/mathjax.js';
-import {SVG} from 'mathjax-full/js/output/svg.js';
 import {OptionList} from 'mathjax-full/js/util/Options.js';
-import {computed, initial, parser, signal} from '../decorators';
-import {AlignedPair, alignSequences} from '../utils/diff';
-import {Curve} from './Curve';
+import {
+  ContentTransitions,
+  DefaultEditDuration,
+  EntryBase,
+  IncomingEntry,
+  MorphEntry,
+  MovedEntry,
+  PhaseProgress,
+  UnitKey,
+  UnitPose,
+  WholeEditPhases,
+  createUnitKey,
+  entryPose,
+  linearPhases,
+  phaseProgress,
+  restPose,
+} from '../content';
+import {cloneable, computed, initial, parser, signal} from '../decorators';
+import {alignSequences} from '../utils/diff';
+import {RecentCache} from '../utils/RecentCache';
+import {
+  applyReplacements,
+  morph,
+  resolveSlots,
+  type LatexEditFragment,
+  type LatexEditGenerator,
+} from './latexEdit';
+import {BoxDelta, TurnOffset, offsetTurn, turnDelta} from './layoutMotion';
+import {MotionStart, captureNodes, offsetFrom} from './layoutTransition';
 import {Node} from './Node';
 import {Path} from './Path';
 import {Rect} from './Rect';
-import {
-  SVGDocument,
-  SVGDocumentData,
-  SVG as SVGNode,
-  SVGProps,
-  SVGShape,
-  SVGShapeData,
-} from './SVG';
+import {SVGDocument, SVG as SVGNode, SVGProps, SVGShapeData} from './SVG';
+import {MAX_TEX_REPAIRS, balanceTex, convertTex, repairTex} from './texToSVG';
 import {Txt} from './Txt';
 
-const Adaptor = liteAdaptor();
-RegisterHTMLHandler(Adaptor);
+export {fade, morph, partialFade} from './latexEdit';
+export type {LatexEditFragment, LatexEditGenerator} from './latexEdit';
 
-const SvgOutputJax = new SVG({fontCache: 'local'});
-const JaxDocument = mathjax.document('', {
-  // eslint-disable-next-line @typescript-eslint/naming-convention
-  InputJax: new TeX({packages: AllPackages}),
-  // eslint-disable-next-line @typescript-eslint/naming-convention
-  OutputJax: SvgOutputJax,
-});
+// A reactive tex makes a new formula on every frame it changes.
+const MAX_FORMULAS = 256;
 
-// MathJax sizes the root <svg> in `ex` of its own font. A browser resolves `ex`
-// from the x-height of the container font, which differs between platforms.
-const EX_TO_EM = SvgOutputJax.font.params.x_height;
+/** The tex of the fragments on each side of a change. */
+export interface LatexChange {
+  readonly before: string;
+  readonly after: string;
+}
 
-function rootExToEm(svg: string): string {
-  const rootTagEnd = svg.indexOf('>') + 1;
-  const rootTag = svg
-    .slice(0, rootTagEnd)
-    .replace(
-      /(-?[\d.]+)ex/g,
-      (_, value: string) => `${Number(value) * EX_TO_EM}em`,
-    );
-  return rootTag + svg.slice(rootTagEnd);
+/** A glyph as a transition sees it: `id` names the character it draws. */
+export interface LatexGlyphId {
+  readonly id: string;
+}
+
+export interface LatexGlyphPair<T> {
+  from: T | null;
+  to: T | null;
+}
+
+/**
+ * How a Latex node shows its edits: `pair` matches the glyphs of a fragment to
+ * those of its replacement, and the rest leave or arrive.
+ */
+export interface LatexTransitions extends ContentTransitions<
+  LatexChange,
+  void
+> {
+  pair<T extends LatexGlyphId>(
+    from: readonly T[],
+    to: readonly T[],
+  ): LatexGlyphPair<T>[];
 }
 
 /**
  * How a fragment animates into the fragment that replaced it.
  *
  * @remarks
- * `morph` and `partialFade` pair up the two fragments' glyphs, so a glyph that
- * survives the change moves to its new place and one that was replaced either
- * morphs into its replacement or crosses over with it. `fade` pairs nothing and
- * crosses the whole fragment over.
+ * An object overrides the hooks it names.
  */
-export type LatexTransition = 'morph' | 'partialFade' | 'fade';
+export type LatexTransition =
+  'morph' | 'partialFade' | 'fade' | Partial<LatexTransitions>;
 
 export interface LatexProps extends Omit<SVGProps, 'svg'> {
   tex?: SignalValue<string[] | string>;
   renderProps?: SignalValue<OptionList>;
   fragmentTransition?: SignalValue<LatexTransition>;
   debugFragments?: SignalValue<boolean>;
-}
-
-/**
- * Both states of the sub-tex occupying one slot of an {@link Latex.edit}
- * template.
- */
-export interface LatexEditFragment {
-  before: string;
-  after: string;
-  transition: LatexTransition;
-}
-
-export interface LatexEditGenerator {
-  (
-    strings: TemplateStringsArray,
-    ...fragments: LatexEditFragment[]
-  ): ThreadGenerator;
-}
-
-/**
- * Create an edit fragment whose glyphs morph into their replacements.
- *
- * @remarks
- * An empty `before` inserts the fragment and an empty `after` removes it.
- *
- * @param before - The sub-tex to change from.
- * @param after - The sub-tex to change to.
- */
-export function morph(before: string, after: string): LatexEditFragment {
-  return {before, after, transition: 'morph'};
-}
-
-/**
- * Create an edit fragment that crosses over with its replacement.
- *
- * @remarks
- * Glyphs the two states share fade with the rest; use {@link partialFade} to
- * keep them. An empty `before` inserts the fragment and an empty `after` removes
- * it.
- *
- * @param before - The sub-tex to change from.
- * @param after - The sub-tex to change to.
- */
-export function fade(before: string, after: string): LatexEditFragment {
-  return {before, after, transition: 'fade'};
-}
-
-/**
- * Create an edit fragment whose replaced glyphs cross over while the rest move.
- *
- * @remarks
- * Glyphs the two states share travel to their new place instead of fading, so
- * `x^2` becoming `y^2` keeps its exponent. An empty `before` inserts the
- * fragment and an empty `after` removes it.
- *
- * @param before - The sub-tex to change from.
- * @param after - The sub-tex to change to.
- */
-export function partialFade(before: string, after: string): LatexEditFragment {
-  return {before, after, transition: 'partialFade'};
-}
-
-interface LatexFragment {
-  id: string;
-  shapes: Curve[];
-}
-
-interface LatexFragmentPair extends AlignedPair<LatexFragment, LatexFragment> {
-  transition: LatexTransition;
 }
 
 const LABEL_SIZE = 16;
@@ -157,19 +117,234 @@ const LABEL_SIZE = 16;
 // that are moving.
 const FADE_PORTION = 0.3;
 
-function isMorphable(node: Node): node is Curve {
-  return node instanceof Path || node instanceof Rect;
+function isSameGlyph(from: LatexGlyphId, to: LatexGlyphId) {
+  return from.id === to.id;
 }
 
-const MAX_TEX_REPAIRS = 4;
+function pairMorphing<T extends LatexGlyphId>(
+  from: readonly T[],
+  to: readonly T[],
+): LatexGlyphPair<T>[] {
+  return alignSequences(from, to, isSameGlyph);
+}
+/** Fade a fragment out at the start of an edit and in at its end. */
+export const DefaultLatexTransitions: LatexTransitions = {
+  incoming: (pose, progress) => ({
+    ...pose,
+    opacity: pose.opacity * clampRemap(1 - FADE_PORTION, 1, 0, 1, progress),
+  }),
+  outgoing: (pose, progress) => ({
+    ...pose,
+    opacity: pose.opacity * clampRemap(0, FADE_PORTION, 1, 0, progress),
+  }),
+  move: (pose, progress, delta) => ({
+    ...pose,
+    position: pose.position.add(Vector2.lerp(delta, Vector2.zero, progress)),
+  }),
+  morph: progress => 1 - progress,
+  pair: pairMorphing,
+};
 
-function repairTex(tex: string, error: string): string | null {
-  if (/^Missing (argument for|superscript or subscript)/.test(error)) {
-    return `${tex}{\\quad}`;
-  }
+const LatexTransitionPresets: Record<
+  'morph' | 'partialFade' | 'fade',
+  Partial<LatexTransitions>
+> = {
+  morph: {pair: pairMorphing},
+  partialFade: {
+    pair: (from, to) =>
+      pairMorphing(from, to).flatMap(pair =>
+        pair.from && pair.to && !isSameGlyph(pair.from, pair.to)
+          ? [
+              {from: pair.from, to: null},
+              {from: null, to: pair.to},
+            ]
+          : [pair],
+      ),
+  },
+  fade: {
+    pair: (from, to) => [
+      ...from.map(glyph => ({from: glyph, to: null})),
+      ...to.map(glyph => ({from: null, to: glyph})),
+    ],
+  },
+};
 
-  const unclosed = error.match(/^Missing \\end\{(.*?)\}/);
-  return unclosed ? `${tex}\\end{${unclosed[1]}}` : null;
+function transitionOverrides(
+  transition: LatexTransition | undefined,
+): Partial<LatexTransitions> {
+  if (transition === undefined) return {};
+  return typeof transition === 'string'
+    ? LatexTransitionPresets[transition]
+    : transition;
+}
+
+/** Where a glyph is when no edit moves it. */
+interface GlyphRest {
+  readonly position: Vector2;
+  readonly scale: Vector2;
+  readonly rotation: number;
+  readonly skew: Vector2;
+  readonly size: Vector2 | null;
+  readonly data: string | null;
+  readonly opacity: number;
+}
+
+interface LatexGlyph extends LatexGlyphId {
+  /** The place of the glyph in the formula. */
+  readonly index: number;
+  readonly data: SVGShapeData;
+  readonly rest: GlyphRest;
+  /** Everything the glyph draws except where it sits. */
+  readonly look: string;
+}
+
+/** The document size drawn when an edit began. */
+interface SizeStart {
+  readonly progress: SimpleSignal<number>;
+  readonly from: Vector2;
+}
+
+/** What a group motion starts from: the formula drawn and its glyphs and nodes. */
+interface GroupStart {
+  readonly layout: LatexLayout;
+  readonly parts: readonly LatexPart[];
+  readonly source: LatexLayout;
+  readonly glyphs: ReadonlyMap<Node, GlyphStart>;
+  readonly nodes: ReadonlyMap<Node, MotionStart>;
+  readonly documentSize: Vector2;
+}
+
+/** The glyphs of one tex part, or the ones no part claims when `tex` is null. */
+interface LatexGroup {
+  readonly tex: string | null;
+  readonly glyphs: readonly LatexGlyph[];
+}
+
+interface LatexLayout {
+  readonly size: Vector2;
+  /** One group per tex part, then the unclaimed glyphs. */
+  readonly groups: readonly LatexGroup[];
+  readonly ids: readonly string[];
+}
+
+interface LatexPart {
+  readonly key: UnitKey;
+  readonly group: LatexGroup;
+  readonly node: Node;
+  readonly glyphs: readonly Node[];
+}
+
+/** The parts the last edit built for its target layout. */
+interface LatexRecord {
+  readonly layout: LatexLayout;
+  readonly parts: readonly LatexPart[];
+}
+
+/** Groups of two layouts that one edit pairs, by index. */
+interface LatexGroupPair {
+  readonly from: number | null;
+  readonly to: number | null;
+  readonly transitions: LatexTransitions;
+}
+
+interface GlyphPlan {
+  readonly from: LatexGlyph | null;
+  readonly change: LatexChange;
+  readonly transitions: LatexTransitions;
+}
+
+/** How a glyph was drawn when an edit began. */
+interface GlyphStart {
+  readonly matrix: DOMMatrix;
+  readonly opacity: number;
+  readonly data: string | null;
+  readonly size: Vector2 | null;
+  readonly rest: GlyphRest;
+}
+
+interface GlyphGhost extends EntryBase<LatexChange, void> {
+  readonly kind: 'outgoing';
+  readonly change: LatexChange;
+  readonly rest: GlyphRest;
+}
+
+/** Where a glyph was drawn when an edit began, from where the edit places it. */
+interface GlyphMove
+  extends MovedEntry<LatexChange, void>, Omit<TurnOffset, 'progress'> {
+  readonly size: Vector2;
+}
+
+type GlyphEntry =
+  | IncomingEntry<LatexChange, void>
+  | GlyphGhost
+  | GlyphMove
+  | MorphEntry<string, LatexChange, void>;
+
+/** What the entries of a glyph add to its rest. */
+interface GlyphMotion {
+  readonly pose: UnitPose;
+  readonly turn: Pick<BoxDelta, 'rotation' | 'scale' | 'shear'>;
+}
+
+function isGlyphMove(entry: GlyphEntry): entry is GlyphMove {
+  return entry.kind === 'moved';
+}
+
+/** `skew` with the shear tangent added along x, as a skew before it would draw. */
+function shearSkew(skew: Vector2, shear: number): Vector2 {
+  if (shear === 0) return skew;
+  const tangent = Math.tan((skew.x * Math.PI) / 180) + shear;
+  return new Vector2((Math.atan(tangent) * 180) / Math.PI, skew.y);
+}
+
+function characterId({id}: SVGShapeData) {
+  return id.includes('-') ? id.substring(id.lastIndexOf('-') + 1) : id;
+}
+
+function vector(
+  value: SignalValue<PossibleVector2> | undefined,
+  fallback: number,
+): Vector2 {
+  return new Vector2(value === undefined ? fallback : unwrap(value));
+}
+
+function glyphRest(shape: SVGShapeData): GlyphRest {
+  const {props} = shape;
+  const width = props.width === undefined ? null : unwrap(props.width);
+  const height = props.height === undefined ? null : unwrap(props.height);
+  return {
+    position: vector(props.position, 0),
+    scale: vector(props.scale, 1),
+    rotation: props.rotation === undefined ? 0 : unwrap(props.rotation),
+    skew: vector(props.skew, 0),
+    size:
+      typeof width === 'number' && typeof height === 'number'
+        ? new Vector2(width, height)
+        : null,
+    data: shape.kind === 'path' ? unwrap(shape.props.data) : null,
+    opacity: props.opacity === undefined ? 1 : unwrap(props.opacity),
+  };
+}
+
+const PoseProps = new Set([
+  'position',
+  'scale',
+  'rotation',
+  'skew',
+  'width',
+  'height',
+]);
+
+function glyphLook({props, children}: SVGShapeData): string {
+  const look = Object.entries(props).filter(([key]) => !PoseProps.has(key));
+  return JSON.stringify({look, children: children ?? []});
+}
+
+function sameGlyphs(a: readonly LatexGlyph[], b: readonly LatexGlyph[]) {
+  return (
+    a.length === b.length &&
+    a.every((glyph, i) => glyph.id === b[i].id && glyph.look === b[i].look)
+  );
 }
 
 /**
@@ -203,10 +378,32 @@ export class Latex extends SVGNode {
     );
   })
   private static containerFontSize: number;
-  private static svgContentsPool: Record<string, string> = {};
-  private static texNodesPool: Record<string, SVGDocumentData> = {};
-  private svgSubTexMap: Record<string, string[]> = {};
-  private readonly glyphIds = new WeakMap<Node, string>();
+  private static svgContentsPool = new RecentCache<string>(MAX_FORMULAS);
+  private static layoutPool = new RecentCache<LatexLayout>(MAX_FORMULAS);
+
+  /**
+   * How every Latex node shows its edits, unless a node or a fragment says
+   * otherwise.
+   */
+  public static defaultTransitions: LatexTransitions = DefaultLatexTransitions;
+
+  private readonly partRecord = createSignal<LatexRecord | null>(null);
+  /** Every part node and glyph built that is not disposed yet. */
+  private readonly built = new Set<Node>();
+  private readonly glyphPoses = new Map<Node, Computed<GlyphMotion>>();
+  /** The edits in flight. The tex is always their target. */
+  private readonly glyphMotion = createMotionStack<Node, GlyphEntry>();
+  /** The document size each edit in flight starts from, oldest first. */
+  private readonly sizeMotion = createMotionStack<'document', SizeStart>();
+  private readonly glyphMorphs = new WeakMap<
+    GlyphEntry,
+    {to: string; at: (progress: number) => string}
+  >();
+
+  /** Follows {@link tex}; save, restore, and clone carry the tex instead. */
+  @cloneable(false)
+  @signal()
+  declare public readonly svg: SimpleSignal<string, this>;
 
   @initial({})
   @signal()
@@ -216,8 +413,7 @@ export class Latex extends SVGNode {
    * How a fragment animates into the fragment that replaced it.
    *
    * @remarks
-   * Can be changed between tweens to animate one step differently from the
-   * next. {@link edit} overrides it per fragment.
+   * {@link edit} overrides it per fragment.
    */
   @initial('morph')
   @signal()
@@ -233,6 +429,10 @@ export class Latex extends SVGNode {
   @signal()
   declare public readonly debugFragments: SimpleSignal<boolean, this>;
 
+  /**
+   * The formula, as one string or as a list of fragments marked with `{{}}`;
+   * during a tween, the formula the tween ends with.
+   */
   @initial('')
   @parser(function (this: Latex, value: string[] | string): string[] {
     const array = typeof value === 'string' ? [value] : value;
@@ -254,10 +454,15 @@ export class Latex extends SVGNode {
     });
     this.svg(this.latexSVG);
 
+    const ghosts = new Node({});
+    ghosts.children(this.ghostNodes);
+    ghosts.scale(this.wrapperScale);
+    this.addOwned(ghosts);
+
     const overlay = new Node({});
     overlay.children(this.fragmentOverlay);
     overlay.scale(this.wrapperScale);
-    this.add(overlay);
+    this.addOwned(overlay);
   }
 
   protected override calculateWrapperScale(
@@ -271,8 +476,197 @@ export class Latex extends SVGNode {
   }
 
   @computed()
+  protected override wrapperScale(): Vector2 {
+    return this.calculateWrapperScale(
+      this.drawnTexSize(),
+      this.getCurrentSize(),
+    );
+  }
+
+  private drawnTexSize(): Vector2 {
+    return this.sizeMotion
+      .entries('document')
+      .reduce(
+        (size, {from, progress}) => Vector2.lerp(from, size, progress()),
+        this.document().size,
+      );
+  }
+
+  @computed()
   protected latexSVG() {
-    return this.texToSvg(this.tex());
+    return this.singleTexToSVG(this.tex().join(''));
+  }
+
+  /** The transitions of this node, over the class defaults. */
+  @computed()
+  public resolvedTransitions(): LatexTransitions {
+    return {
+      ...Latex.defaultTransitions,
+      ...transitionOverrides(this.fragmentTransition()),
+    };
+  }
+
+  private transitionsOf(transition?: LatexTransition): LatexTransitions {
+    return {
+      ...this.resolvedTransitions(),
+      ...transitionOverrides(transition),
+    };
+  }
+
+  @computed()
+  private texLayout(): LatexLayout {
+    return this.layoutOf(this.tex());
+  }
+
+  /** The parts of the last edit while its layout is drawn, else new parts. */
+  @computed()
+  private parts(): readonly LatexPart[] {
+    const layout = this.texLayout();
+    const record = this.partRecord();
+    return record?.layout === layout
+      ? record.parts
+      : layout.groups.map(group => this.buildPart(createUnitKey(), group));
+  }
+
+  @computed()
+  private glyphRests(): Map<Node, GlyphRest> {
+    const rests = new Map<Node, GlyphRest>();
+    for (const {group, glyphs} of this.parts()) {
+      glyphs.forEach((node, index) =>
+        rests.set(node, group.glyphs[index].rest),
+      );
+    }
+    return rests;
+  }
+
+  @computed()
+  protected override document(): SVGDocument {
+    return {
+      size: this.texLayout().size,
+      nodes: this.parts()
+        .filter(({glyphs}) => glyphs.length > 0)
+        .map(({group, node}) => ({
+          id: group.tex ?? '__structural__',
+          shape: node,
+        })),
+    };
+  }
+
+  /** The glyphs that left the formula and are still drawn. */
+  @computed()
+  private ghostNodes(): Node[] {
+    return this.glyphMotion.keys().filter(node => this.ghostOf(node));
+  }
+
+  private ghostOf(node: Node): GlyphGhost | null {
+    for (const entry of this.glyphMotion.entries(node)) {
+      if (entry.kind === 'outgoing') return entry;
+    }
+    return null;
+  }
+
+  private buildPart(
+    key: UnitKey,
+    group: LatexGroup,
+    kept?: ReadonlyMap<number, Node>,
+  ): LatexPart {
+    const glyphs = group.glyphs.map(
+      glyph => kept?.get(glyph.index) ?? this.buildGlyph(glyph),
+    );
+    const node = new Node({children: glyphs});
+    [node, ...glyphs].forEach(built => this.built.add(built));
+    return {key, group, glyphs, node};
+  }
+
+  /** Build a glyph whose pose and shape follow its rest and its entries. */
+  private buildGlyph(glyph: LatexGlyph): Node {
+    const {shape} = this.buildShape(glyph.data);
+    const rest = () =>
+      this.glyphRests().get(shape) ?? this.ghostOf(shape)?.rest ?? glyph.rest;
+    const motion = createComputed((): GlyphMotion => {
+      const entries = this.glyphMotion.entries(shape);
+      return {
+        pose: entryPose(
+          entries,
+          {...restPose(Vector2.zero), opacity: rest().opacity},
+          this.resolvedTransitions(),
+          () => undefined,
+          entry => this.glyphPhases(entry),
+        ),
+        turn: offsetTurn(
+          entries.filter(isGlyphMove).map(entry => ({
+            ...entry,
+            progress: () => this.glyphPhases(entry).move,
+          })),
+        ),
+      };
+    });
+    this.glyphPoses.set(shape, motion);
+    shape.position(() => rest().position.add(motion().pose.position));
+    shape.rotation(() => rest().rotation + motion().turn.rotation);
+    shape.scale(() =>
+      rest().scale.mul(motion().pose.scale).mul(motion().turn.scale),
+    );
+    shape.skew(() => shearSkew(rest().skew, motion().turn.shear));
+    shape.opacity(() => motion().pose.opacity);
+    if (shape instanceof Path) {
+      shape.data(() => this.drawnData(shape, rest().data ?? ''));
+    }
+    if (shape instanceof Rect) {
+      shape.size(() => this.glyphSize(shape, rest().size ?? Vector2.zero));
+    }
+    return shape;
+  }
+
+  /** The progress of each phase; a move without phases keeps the overshoot of its easing. */
+  private glyphPhases({
+    progress,
+    transitions,
+  }: EntryBase<LatexChange, void>): PhaseProgress {
+    const phases = transitions.phases ?? this.resolvedTransitions().phases;
+    const at = phaseProgress(
+      linearPhases(phases ?? WholeEditPhases),
+      progress(),
+      null,
+    );
+    return phases ? at : {...at, move: progress()};
+  }
+
+  private glyphSize(node: Node, target: Vector2): Vector2 {
+    let size = target;
+    for (const entry of this.glyphMotion.entries(node)) {
+      if (entry.kind !== 'moved' || entry.size.exactlyEquals(Vector2.zero)) {
+        continue;
+      }
+      const morph = entry.transitions.morph ?? this.resolvedTransitions().morph;
+      size = size.add(entry.size.scale(morph(this.glyphPhases(entry).move)));
+    }
+    return size;
+  }
+
+  private drawnData(node: Node, target: string): string {
+    let data = target;
+    for (const entry of this.glyphMotion.entries(node)) {
+      if (entry.kind !== 'morph') continue;
+      const weight = (
+        entry.transitions.morph ?? this.resolvedTransitions().morph
+      )(this.glyphPhases(entry).move);
+      if (weight <= 0) continue;
+      if (weight >= 1) {
+        data = entry.from;
+        continue;
+      }
+      let morph = this.glyphMorphs.get(entry);
+      if (morph?.to !== data) {
+        morph = {
+          to: data,
+          at: this.morpher.createInterpolator(entry.from, data),
+        };
+        this.glyphMorphs.set(entry, morph);
+      }
+      data = morph.at(1 - weight);
+    }
+    return data;
   }
 
   @computed()
@@ -317,148 +711,59 @@ export class Latex extends SVGNode {
     });
   }
 
-  private getNodeCharacterId({id}: SVGShapeData) {
-    if (!id.includes('-')) return id;
-    return id.substring(id.lastIndexOf('-') + 1);
-  }
-
-  protected override buildShape(data: SVGShapeData): SVGShape {
-    const shape = super.buildShape(data);
-    this.glyphIds.set(shape.shape, this.getNodeCharacterId(data));
-    return shape;
-  }
-
-  private isSameGlyph(from: Node, to: Node): boolean {
-    const id = this.glyphIds.get(from);
-    return id !== undefined && id === this.glyphIds.get(to);
-  }
-
-  private getFragments(nodes: SVGShape[]): LatexFragment[] {
-    return nodes.map(({id, shape}) => {
-      const children = shape.children();
-      if (children.length > 0) {
-        return {id, shapes: children.filter(isMorphable)};
-      }
-      return {
-        id: this.glyphIds.get(shape) ?? id,
-        shapes: [shape].filter(isMorphable),
-      };
-    });
-  }
-
-  private alignFragments(
-    from: LatexFragment[],
-    to: LatexFragment[],
-  ): AlignedPair<LatexFragment, LatexFragment>[] {
-    const pairs = alignSequences(from, to, (a, b) => a.id === b.id);
-    const insertions = pairs.filter(pair => !pair.from && pair.to);
-
-    for (const deletion of pairs) {
-      if (deletion.to || !deletion.from) continue;
-      const insertion = insertions.find(
-        candidate => candidate.to?.id === deletion.from?.id,
-      );
-      if (!insertion) continue;
-      deletion.to = insertion.to;
-      insertion.to = null;
+  /** Lay out `parts` and claim the glyphs of the formula for each part. */
+  private layoutOf(parts: readonly string[]): LatexLayout {
+    const subTexs = parts.map(sub => sub.trim());
+    const key = `${JSON.stringify(subTexs)}::${JSON.stringify(this.options())}`;
+    const cached = Latex.layoutPool.get(key);
+    if (cached) {
+      return cached;
     }
 
-    return pairs.filter(({from, to}) => from !== null || to !== null);
-  }
+    const whole = SVGNode.parseSVGData(this.singleTexToSVG(parts.join('')));
+    const remaining = whole.nodes.map((data, index): LatexGlyph => ({
+      id: characterId(data),
+      index,
+      data,
+      rest: glyphRest(data),
+      look: glyphLook(data),
+    }));
+    const groups: LatexGroup[] = subTexs.map(tex => ({
+      tex,
+      glyphs: this.claimGlyphs(tex, remaining),
+    }));
+    groups.push({tex: null, glyphs: remaining});
 
-  protected override parseSVG(svg: string): SVGDocument {
-    if (!this.svgSubTexMap[svg]) {
-      return super.parseSVG(svg);
-    }
-    const subTexs = this.svgSubTexMap[svg].map(sub => sub.trim());
-    const key = `[${subTexs.join(',')}]::${JSON.stringify(this.options())}`;
-    const cached = Latex.texNodesPool[key];
-    if (cached && (cached.size.x > 0 || cached.size.y > 0)) {
-      return this.buildDocument(Latex.texNodesPool[key]);
-    }
-    const oldSVG = SVGNode.parseSVGData(svg);
-    const oldNodes = [...oldSVG.nodes];
-
-    const newNodes: SVGShapeData[] = [];
-    for (const sub of subTexs) {
-      const subSvg = this.subTexToSVG(sub);
-      const subNodes = SVGNode.parseSVGData(subSvg).nodes;
-
-      if (subNodes.length === 0) {
-        continue;
-      }
-
-      // MathJax does not always emit a fragment's glyphs together: the radical
-      // of a `\sqrt` trails its radicand.
-      const children: SVGShapeData[] = [];
-      let cursor = 0;
-      for (const subNode of subNodes) {
-        const id = this.getNodeCharacterId(subNode);
-        const index = oldNodes.findIndex(
-          (node, at) => at >= cursor && this.getNodeCharacterId(node) === id,
-        );
-        if (index === -1) continue;
-        children.push(...oldNodes.splice(index, 1));
-        cursor = index;
-      }
-
-      if (children.length === 0) {
-        continue;
-      }
-
-      // Wrapping keeps the sub-tex naming the fragment from replacing the id
-      // that identifies the glyph a shape renders.
-      newNodes.push({
-        id: sub,
-        type: Node,
-        props: {},
-        children,
-      });
-    }
-    if (oldNodes.length > 0) {
-      newNodes.push({
-        id: '__structural__',
-        type: Node,
-        props: {},
-        children: [...oldNodes],
-      });
-    }
-
-    const newSVG: SVGDocumentData = {
-      size: oldSVG.size,
-      nodes: newNodes,
+    const layout = {
+      size: whole.size,
+      groups,
+      ids: whole.nodes.map(characterId),
     };
-    Latex.texNodesPool[key] = newSVG;
-    return this.buildDocument(newSVG);
+    if (layout.size.x > 0 || layout.size.y > 0) {
+      Latex.layoutPool.set(key, layout);
+    }
+    return layout;
   }
 
-  protected texToSvg(subTexs: string[]) {
-    const singleTex = subTexs.join('');
-    const svg = this.singleTexToSVG(singleTex);
-    if (subTexs.length > 1) {
-      this.svgSubTexMap[svg] = subTexs;
+  private claimGlyphs(tex: string, remaining: LatexGlyph[]): LatexGlyph[] {
+    // MathJax does not always emit a fragment's glyphs together: the radical
+    // of a `\sqrt` trails its radicand.
+    const claimed: LatexGlyph[] = [];
+    let cursor = 0;
+    for (const node of SVGNode.parseSVGData(this.subTexToSVG(tex)).nodes) {
+      const id = characterId(node);
+      const index = remaining.findIndex(
+        (glyph, at) => at >= cursor && glyph.id === id,
+      );
+      if (index === -1) continue;
+      claimed.push(...remaining.splice(index, 1));
+      cursor = index;
     }
-    return svg;
+    return claimed;
   }
 
   private subTexToSVG(subTex: string) {
-    let tex = subTex.trim();
-    if (tex === '\\substack') tex = '\\quad';
-
-    const numLeft = tex.match(/\\left[()[\]|.\\]/g)?.length ?? 0;
-    const numRight = tex.match(/\\right[()[\]|.\\]/g)?.length ?? 0;
-    if (numLeft !== numRight) {
-      tex = tex.replace(/\\left/g, '\\big').replace(/\\right/g, '\\big');
-    }
-
-    const bracesLeft = tex.match(/((?<!\\)|(?<=\\\\)){/g)?.length ?? 0;
-    const bracesRight = tex.match(/((?<!\\)|(?<=\\\\))}/g)?.length ?? 0;
-
-    if (bracesLeft < bracesRight) {
-      tex = '{'.repeat(bracesRight - bracesLeft) + tex;
-    } else if (bracesRight < bracesLeft) {
-      tex += '}'.repeat(bracesLeft - bracesRight);
-    }
+    let tex = balanceTex(subTex);
 
     // A fragment is a piece of a formula, so it can be missing the arguments or
     // the `\end` that its commands need. MathJax names what it wants, which
@@ -477,11 +782,10 @@ export class Latex extends SVGNode {
   }
 
   private renderTex(tex: string): {svg: string; error: string | null} {
-    const src = `${tex}::${JSON.stringify(this.options())}`;
-    const svg =
-      Latex.svgContentsPool[src] ??
-      rootExToEm(Adaptor.innerHTML(JaxDocument.convert(tex, this.options())));
-    Latex.svgContentsPool[src] = svg;
+    const options = this.options();
+    const src = `${tex}::${JSON.stringify(options)}`;
+    const svg = Latex.svgContentsPool.get(src) ?? convertTex(tex, options);
+    Latex.svgContentsPool.set(src, svg);
 
     return {svg, error: svg.match(/data-mjx-error="(.*?)"/)?.[1] ?? null};
   }
@@ -494,200 +798,422 @@ export class Latex extends SVGNode {
     return svg;
   }
 
-  private fadeOutShapes(
-    shapes: Curve[],
-    time: number,
-    timingFunction: TimingFunction,
-  ): ThreadGenerator[] {
-    return shapes.map(shape =>
-      shape.opacity(0, time * FADE_PORTION, timingFunction),
+  protected motionTex(): HeldMotion<GroupStart> {
+    return this.groupMotion((source, target) =>
+      this.alignGroups(source, target),
     );
   }
 
-  private fadeInShapes(
-    shapes: Curve[],
-    time: number,
-    timingFunction: TimingFunction,
-  ): ThreadGenerator[] {
-    return shapes.map(shape => {
-      const clone = shape.clone();
-      clone.opacity(0);
-      this.wrapper.add(clone);
-      return delay(
-        time * (1 - FADE_PORTION),
-        clone.opacity(1, time * FADE_PORTION, timingFunction),
-      );
-    });
-  }
+  /** Pair the parts of two layouts by their tex, as a whole-value tween does. */
+  private alignGroups(
+    source: LatexLayout,
+    target: LatexLayout,
+  ): LatexGroupPair[] {
+    const parts = (layout: LatexLayout) =>
+      layout.groups.slice(0, -1).map((_, index) => index);
+    const pairs = alignSequences(
+      parts(source),
+      parts(target),
+      (a, b) => source.groups[a].tex === target.groups[b].tex,
+    );
 
-  private crossfadeShapes(
-    from: Curve[],
-    to: Curve[],
-    time: number,
-    timingFunction: TimingFunction,
-  ): ThreadGenerator[] {
+    // A part that moved past others is one part, not a removal and an insertion.
+    const insertions = pairs.filter(pair => pair.from === null);
+    for (const deletion of pairs) {
+      const from = deletion.from;
+      if (deletion.to !== null || from === null) continue;
+      const insertion = insertions.find(
+        ({to}) =>
+          to !== null && target.groups[to].tex === source.groups[from].tex,
+      );
+      if (!insertion) continue;
+      deletion.to = insertion.to;
+      insertion.to = null;
+    }
+
+    const transitions = this.resolvedTransitions();
     return [
-      ...this.fadeOutShapes(from, time, timingFunction),
-      ...this.fadeInShapes(to, time, timingFunction),
+      ...pairs
+        .filter(({from, to}) => from !== null || to !== null)
+        .map(pair => ({...pair, transitions})),
+      this.unclaimedPair(source, target),
     ];
   }
 
-  private createFragmentMorphAnimations(
-    sourceShapes: Curve[],
-    targetShapes: Curve[],
-    time: number,
-    timingFunction: TimingFunction,
-    transition: LatexTransition,
-  ): ThreadGenerator[] {
-    const animations: ThreadGenerator[] = [];
-    const crossfade = transition === 'partialFade';
+  private unclaimedPair(
+    source: LatexLayout,
+    target: LatexLayout,
+  ): LatexGroupPair {
+    return {
+      from: source.groups.length - 1,
+      to: target.groups.length - 1,
+      transitions: this.resolvedTransitions(),
+    };
+  }
 
+  /** Move from the drawn formula to the tex written after it is captured, pairing groups by `pairing`. */
+  private groupMotion(
+    pairing: (source: LatexLayout, target: LatexLayout) => LatexGroupPair[],
+    sourceTex?: readonly string[],
+  ): HeldMotion<GroupStart> {
+    return {
+      capture: () => this.captureGroups(sourceTex ?? this.tex()),
+      plan: (start, progress) => this.planGroups(start, pairing, progress),
+      release: progress => this.releaseGroups(progress),
+      releaseAll: () => {
+        const owners = new Set(
+          [
+            ...this.glyphMotion
+              .keys()
+              .flatMap(node => this.glyphMotion.entries(node)),
+            ...this.sizeMotion.entries('document'),
+          ].map(entry => entry.progress),
+        );
+        owners.forEach(progress => this.releaseGroups(progress));
+      },
+    };
+  }
+
+  private releaseGroups(progress: SimpleSignal<number>) {
+    this.sizeMotion.release(progress);
+    this.view().boxOffsets.release(progress);
+    this.glyphMotion.release(progress);
+    this.disposeRetired();
+  }
+
+  /** Dispose the part nodes and glyphs that no part and no edit in flight holds. */
+  private disposeRetired() {
+    if (this.built.size === 0) return;
+    const live = new Set<Node>([
+      ...this.glyphMotion.keys(),
+      ...[...this.parts(), ...(this.partRecord()?.parts ?? [])].flatMap(
+        ({node, glyphs}) => [node, ...glyphs],
+      ),
+    ]);
+    for (const node of this.built) {
+      if (!live.has(node)) this.disposeBuilt(node);
+    }
+  }
+
+  private disposeBuilt(node: Node) {
+    this.built.delete(node);
+    const pose = this.glyphPoses.get(node);
+    if (pose) {
+      pose.context.dispose();
+      this.glyphPoses.delete(node);
+    } else {
+      // A part node can hold glyphs that a newer part keeps.
+      node.removeChildren();
+    }
+    node.dispose();
+  }
+
+  public override dispose() {
+    for (const node of this.built) this.disposeBuilt(node);
+    this.partRecord.context.dispose();
+    this.glyphMotion.dispose();
+    this.sizeMotion.dispose();
+    super.dispose();
+  }
+
+  private captureGroups(sourceTex: readonly string[]): GroupStart {
+    const parts = this.parts();
+    const glyphs = new Map<Node, GlyphStart>();
+    for (const {group, glyphs: nodes} of parts) {
+      nodes.forEach((node, index) => {
+        const {rest} = group.glyphs[index];
+        glyphs.set(node, {
+          matrix: node.localToParent(),
+          opacity: node.opacity(),
+          data: rest.data === null ? null : this.drawnData(node, rest.data),
+          size: rest.size === null ? null : this.glyphSize(node, rest.size),
+          rest,
+        });
+      });
+    }
+    return {
+      layout: this.texLayout(),
+      parts,
+      source: this.layoutOf(sourceTex),
+      glyphs,
+      nodes: captureNodes(this.flexTree()),
+      documentSize: this.drawnTexSize(),
+    };
+  }
+
+  private planGroups(
+    {
+      layout,
+      parts,
+      source,
+      glyphs: starts,
+      nodes: nodeStarts,
+      documentSize,
+    }: GroupStart,
+    pairing: (source: LatexLayout, target: LatexLayout) => LatexGroupPair[],
+    progress: SimpleSignal<number>,
+  ) {
+    const target = this.texLayout();
+    const pairs = pairing(source, target);
+
+    const drawn = new Map<number, Node>();
+    parts.forEach(({group, glyphs}) =>
+      glyphs.forEach((node, index) =>
+        drawn.set(group.glyphs[index].index, node),
+      ),
+    );
+    const sourceIndex = new Map<number, number>();
     for (const {from, to} of alignSequences(
-      sourceShapes,
-      targetShapes,
-      (a, b) => this.isSameGlyph(a, b),
+      [...source.ids.keys()],
+      [...layout.ids.keys()],
+      (a, b) => source.ids[a] === layout.ids[b],
     )) {
-      if (from && to) {
-        if (crossfade && !this.isSameGlyph(from, to)) {
-          animations.push(
-            ...this.crossfadeShapes([from], [to], time, timingFunction),
-          );
-        } else if (from instanceof Path && to instanceof Path) {
-          const fromData = from.data();
-          const toData = to.data();
-          if (fromData && toData && fromData !== toData) {
-            const interpolator = this.morpher.createInterpolator(
-              fromData,
-              toData,
-            );
-            animations.push(
-              from.data(toData, time, timingFunction, (_from, _to, value) =>
-                interpolator(value),
-              ),
-            );
-          }
-          animations.push(
-            from.position(to.position(), time, timingFunction),
-            from.scale(to.scale(), time, timingFunction),
-          );
-        } else if (from instanceof Rect && to instanceof Rect) {
-          animations.push(
-            from.position(to.position(), time, timingFunction),
-            from.scale(to.scale(), time, timingFunction),
-            from.size(to.size(), time, timingFunction),
-          );
-        } else {
-          animations.push(
-            ...this.crossfadeShapes([from], [to], time, timingFunction),
+      if (from !== null && to !== null && source.ids[from] === layout.ids[to]) {
+        sourceIndex.set(from, to);
+      }
+    }
+    const nodeOf = (glyph: LatexGlyph) => {
+      const index = sourceIndex.get(glyph.index);
+      return index === undefined ? undefined : drawn.get(index);
+    };
+
+    const keys = this.keepKeys(parts, layout, source, target, pairs, glyph =>
+      sourceIndex.get(glyph.index),
+    );
+    const {plans, leaving} = this.planGlyphs(source, target, pairs);
+    const nodes = new Map<number, Node>();
+    const kept = new Set(
+      parts.filter(({key}) => keys.includes(key)).flatMap(({glyphs}) => glyphs),
+    );
+    target.groups.forEach(({glyphs}, groupIndex) =>
+      glyphs.forEach((glyph, index) => {
+        const from = plans[groupIndex][index]?.from;
+        const node = from?.look === glyph.look ? nodeOf(from) : undefined;
+        if (node && !kept.has(node)) {
+          kept.add(node);
+          nodes.set(glyph.index, node);
+        }
+      }),
+    );
+
+    const drawnParts = new Map(parts.map(part => [part.key, part]));
+    const targetParts = target.groups.map((group, index) => {
+      const part = drawnParts.get(keys[index]);
+      return part && sameGlyphs(part.group.glyphs, group.glyphs)
+        ? {...part, group}
+        : this.buildPart(keys[index], group, nodes);
+    });
+    this.partRecord({layout: target, parts: targetParts});
+    this.sizeMotion.push('document', {progress, from: documentSize});
+    offsetFrom(this.view(), this, nodeStarts, progress, Vector2.lerp);
+
+    const handed = new Set<Node>();
+    targetParts.forEach(({group, glyphs}, groupIndex) =>
+      glyphs.forEach((node, index) => {
+        const glyphPlan = plans[groupIndex][index] ?? {
+          from: null,
+          change: {before: '', after: group.tex ?? ''},
+          transitions: this.resolvedTransitions(),
+        };
+        const own = starts.get(node);
+        const sourceNode = glyphPlan.from ? nodeOf(glyphPlan.from) : undefined;
+        const start = own ?? (sourceNode && starts.get(sourceNode));
+        if (!start) {
+          this.glyphMotion.push(node, {
+            kind: 'incoming',
+            progress,
+            transitions: glyphPlan.transitions,
+            change: glyphPlan.change,
+          });
+          return;
+        }
+        handed.add(own ? node : (sourceNode ?? node));
+        this.moveGlyph(
+          node,
+          start,
+          group.glyphs[index].rest,
+          progress,
+          glyphPlan.transitions,
+        );
+        if (!own) {
+          this.carryGlyph(
+            node,
+            start,
+            group.glyphs[index].rest,
+            progress,
+            glyphPlan,
           );
         }
-      } else if (from) {
-        animations.push(...this.fadeOutShapes([from], time, timingFunction));
-      } else if (to) {
-        animations.push(...this.fadeInShapes([to], time, timingFunction));
-      }
+      }),
+    );
+
+    const leavingNodes = new Map<Node, GlyphPlan>();
+    for (const [glyph, glyphPlan] of leaving) {
+      const node = nodeOf(glyph);
+      if (node) leavingNodes.set(node, glyphPlan);
     }
-
-    return animations;
+    for (const [node, start] of starts) {
+      if (handed.has(node)) continue;
+      const glyphPlan = leavingNodes.get(node);
+      this.glyphMotion.push(node, {
+        kind: 'outgoing',
+        progress,
+        transitions: glyphPlan?.transitions ?? this.resolvedTransitions(),
+        change: glyphPlan?.change ?? {before: '', after: ''},
+        rest: start.rest,
+      });
+    }
   }
 
-  @threadable()
-  protected *tweenTex(
-    value: string[],
-    time: number,
-    timingFunction: TimingFunction,
-  ) {
-    const parsedValue = this.tex.context.parse(value);
-    const newSVG = this.texToSvg(parsedValue);
-    const targetDoc = this.parseSVG(newSVG);
-    const transition = this.fragmentTransition();
-
-    const pairs = this.alignFragments(
-      this.getFragments(this.document().nodes),
-      this.getFragments(targetDoc.nodes),
-    ).map(pair => ({...pair, transition}));
-
-    yield* this.tweenFragments(
-      pairs,
-      {svg: newSVG, tex: parsedValue, document: targetDoc},
-      time,
-      timingFunction,
-    );
-  }
-
-  @threadable()
-  private *tweenFragments(
-    pairs: LatexFragmentPair[],
-    target: {svg: string; tex: string[]; document: SVGDocument},
-    time: number,
-    timingFunction: TimingFunction,
-  ) {
-    const newSize = target.document.size.mul(
-      this.calculateWrapperScale(target.document.size, this.getCurrentSize()),
-    );
-    const lockedScale = new Vector2(this.wrapper.scale());
-
-    this.lockLayout();
-    this.wrapper.scale(lockedScale);
-
-    const animations: ThreadGenerator[] = [];
-    for (const {from, to, transition} of pairs) {
-      // An unchanged fragment has nothing to cross over with.
-      if (from && to && (transition !== 'fade' || from.id === to.id)) {
-        animations.push(
-          ...this.createFragmentMorphAnimations(
-            from.shapes,
-            to.shapes,
-            time,
-            timingFunction,
-            transition,
-          ),
-        );
-        continue;
-      }
-
-      animations.push(
-        ...this.crossfadeShapes(
-          from?.shapes ?? [],
-          to?.shapes ?? [],
-          time,
-          timingFunction,
+  /** The target group keys; a kept group reuses the key of its drawn group. */
+  private keepKeys(
+    parts: readonly LatexPart[],
+    layout: LatexLayout,
+    source: LatexLayout,
+    target: LatexLayout,
+    pairs: readonly LatexGroupPair[],
+    drawnIndex: (glyph: LatexGlyph) => number | undefined,
+  ): UnitKey[] {
+    const signature = (tex: string | null, indices: (number | undefined)[]) =>
+      `${JSON.stringify(tex)}:${indices.join(',')}`;
+    const owners = new Map<string, number>();
+    layout.groups.forEach(({tex, glyphs}, index) =>
+      owners.set(
+        signature(
+          tex,
+          glyphs.map(glyph => glyph.index),
         ),
-      );
+        index,
+      ),
+    );
+
+    const keys = target.groups.map(() => createUnitKey());
+    const kept = new Set<number>();
+    for (const {from, to} of pairs) {
+      if (from === null || to === null) continue;
+      const {tex, glyphs} = source.groups[from];
+      if (tex !== target.groups[to].tex) continue;
+      const owner = owners.get(signature(tex, glyphs.map(drawnIndex)));
+      if (owner !== undefined && !kept.has(owner)) {
+        kept.add(owner);
+        keys[to] = parts[owner].key;
+      }
     }
+    return keys;
+  }
 
-    yield* all(...animations, this.size(newSize, time, timingFunction));
+  /** Which source glyph each target glyph starts from, and which ones leave. */
+  private planGlyphs(
+    source: LatexLayout,
+    target: LatexLayout,
+    pairs: readonly LatexGroupPair[],
+  ): {
+    plans: (GlyphPlan | undefined)[][];
+    leaving: Map<LatexGlyph, GlyphPlan>;
+  } {
+    const plans = target.groups.map(({glyphs}): (GlyphPlan | undefined)[] =>
+      glyphs.map(() => undefined),
+    );
+    const leaving = new Map<LatexGlyph, GlyphPlan>();
+    for (const {from, to, transitions} of pairs) {
+      const fromGroup = from === null ? null : source.groups[from];
+      const toGroup = to === null ? null : target.groups[to];
+      const change = {before: fromGroup?.tex ?? '', after: toGroup?.tex ?? ''};
+      const fromGlyphs = fromGroup?.glyphs ?? [];
+      const toGlyphs = toGroup?.glyphs ?? [];
+      // An unchanged fragment has nothing to cross over with.
+      const glyphPairs =
+        fromGroup && toGroup && fromGroup.tex === toGroup.tex
+          ? pairMorphing(fromGlyphs, toGlyphs)
+          : transitions.pair(fromGlyphs, toGlyphs);
+      for (const pair of glyphPairs) {
+        const paired =
+          pair.from && pair.to && pair.from.data.kind === pair.to.data.kind
+            ? pair.from
+            : null;
+        if (to !== null && pair.to) {
+          plans[to][toGlyphs.indexOf(pair.to)] = {
+            from: paired,
+            change,
+            transitions,
+          };
+        }
+        if (pair.from && !paired) {
+          leaving.set(pair.from, {from: pair.from, change, transitions});
+        }
+      }
+    }
+    return {plans, leaving};
+  }
 
-    this.svg.context.setter(target.svg);
-    this.tex.context.setter(target.tex);
-    this.wrapper.children(this.documentNodes);
-    this.wrapper.scale(this.wrapperScale);
-    this.releaseLayout();
-    this.width.reset();
-    this.height.reset();
+  /** Move `node` back to the pose of `start`, from where it is drawn now. */
+  private moveGlyph(
+    node: Node,
+    start: GlyphStart,
+    rest: GlyphRest,
+    progress: SimpleSignal<number>,
+    transitions: LatexTransitions,
+  ) {
+    const after = node.localToParent();
+    this.glyphMotion.push(node, {
+      kind: 'moved',
+      progress,
+      transitions,
+      delta: new Vector2(start.matrix.e - after.e, start.matrix.f - after.f),
+      ...turnDelta(start.matrix, after),
+      size:
+        start.size && rest.size
+          ? start.size.sub(this.glyphSize(node, rest.size))
+          : Vector2.zero,
+    });
+  }
+
+  /** Start a new glyph from the opacity and shape of the one it replaces. */
+  private carryGlyph(
+    node: Node,
+    start: GlyphStart,
+    rest: GlyphRest,
+    progress: SimpleSignal<number>,
+    {change, transitions}: GlyphPlan,
+  ) {
+    if (rest.opacity > 0 && start.opacity !== rest.opacity) {
+      const ratio = start.opacity / rest.opacity;
+      this.glyphMotion.push(node, {
+        kind: 'incoming',
+        progress,
+        transitions: {
+          incoming: (pose, value) => ({
+            ...pose,
+            opacity: pose.opacity * map(ratio, 1, value),
+          }),
+        },
+        change,
+      });
+    }
+    if (rest.data !== null && start.data !== null && start.data !== rest.data) {
+      this.glyphMotion.push(node, {
+        kind: 'morph',
+        progress,
+        transitions,
+        from: start.data,
+      });
+    }
   }
 
   /**
-   * Animate between two formulas written as one template.
+   * Animate between two formulas written as one template of fragments.
    *
    * @remarks
-   * Each hole of the template is a fragment that knows both of its states, so
-   * the correspondence comes from where you wrote it rather than from a list of
-   * indices. Everything outside a hole is a fragment that stays as it is.
-   *
-   * The template is read raw, so LaTeX commands need no extra escaping. The
-   * `{{}}` syntax is not recognised here; the holes take its place.
+   * The template is read raw, so LaTeX commands need no escaping. The `{{}}`
+   * syntax is not recognised; the holes take its place.
    *
    * @example
    * ```tsx
-   * yield* tex().edit(1)`d=\sqrt{${fade('x', '(-54.934)')}^2}`;
+   * yield* tex().edit(1)`d=\sqrt{${fade('x', '(-54.934)')}^2}${insert('=3')}`;
    * ```
-   *
-   * @param time - The duration of the animation.
-   * @param timingFunction - The timing function.
    */
   public edit(
-    time = 0.6,
+    time = DefaultEditDuration,
     timingFunction: TimingFunction = easeInOutCubic,
   ): LatexEditGenerator {
     return (strings, ...fragments) => {
@@ -707,73 +1233,21 @@ export class Latex extends SVGNode {
    * Animate a change to part of the current formula, leaving the rest alone.
    *
    * @remarks
-   * Each replacement's `before` is matched against the current formula and
-   * swapped for its `after`, so only the parts that change have to be written
-   * out. Matches are claimed left to right, one per replacement, so repeat a
-   * replacement to change more than one occurrence of the same sub-tex.
-   *
-   * A match may not span two sub-tex parts. Splitting a part is fine - matching
-   * `x` inside `x^2` turns it into the parts `x` and `^2` - but a match that
-   * begins in one part and ends in another is ignored, with a warning. The
-   * animation uses {@link easeInOutCubic}; reach for {@link edit} to choose the
-   * timing function.
+   * A match may not span two sub-tex parts; such a match is ignored, with a
+   * warning. A replacement with an empty `before` is added at the end.
    *
    * @example
    * ```tsx
    * yield* tex().replace(1, fade('x', '(-54.934)'), morph('^2', ''));
    * ```
-   *
-   * @param time - The duration of the animation.
-   * @param replacements - The changes to make.
    */
   @threadable()
   public *replace(time: number, ...replacements: LatexEditFragment[]) {
     yield* this.tweenEdit(
-      this.applyReplacements(this.tex(), replacements),
+      applyReplacements(this.tex(), replacements),
       time,
       easeInOutCubic,
     );
-  }
-
-  private applyReplacements(
-    parts: string[],
-    replacements: LatexEditFragment[],
-  ): LatexEditFragment[] {
-    const pending = [...replacements];
-    const slots: LatexEditFragment[] = [];
-
-    for (const part of parts) {
-      let rest = part;
-      let matched = true;
-      while (matched && rest.length > 0) {
-        matched = false;
-        for (const [index, replacement] of pending.entries()) {
-          const at = rest.indexOf(replacement.before);
-          if (replacement.before.length === 0 || at === -1) continue;
-
-          pending.splice(index, 1);
-          if (at > 0) {
-            slots.push(morph(rest.slice(0, at), rest.slice(0, at)));
-          }
-          slots.push(replacement);
-          rest = rest.slice(at + replacement.before.length);
-          matched = true;
-          break;
-        }
-      }
-      if (rest.length > 0) {
-        slots.push(morph(rest, rest));
-      }
-    }
-
-    for (const {before} of pending) {
-      useLogger().warn({
-        message: `Latex: "${before}" does not occur in the current formula, or spans two of its parts.`,
-        object: {formula: parts},
-      });
-    }
-
-    return slots;
   }
 
   @threadable()
@@ -782,8 +1256,8 @@ export class Latex extends SVGNode {
     time: number,
     timingFunction: TimingFunction,
   ) {
-    const source = Latex.resolveSlots(slots, 'before');
-    const target = Latex.resolveSlots(slots, 'after');
+    const source = resolveSlots(slots, 'before');
+    const target = resolveSlots(slots, 'after');
     const sourceTex = source.map(({tex}) => tex);
     const targetTex = target.map(({tex}) => tex);
 
@@ -794,84 +1268,27 @@ export class Latex extends SVGNode {
       });
     }
 
-    const sourceSVG = this.texToSvg(sourceTex);
-    const targetSVG = this.texToSvg(targetTex);
-
-    // The template decides where the fragments are, so the formula is reparsed
-    // against its slots even when it is already on screen.
-    this.svg.context.setter(sourceSVG);
-    this.tex.context.setter(sourceTex);
-    const sourceDoc = this.parseSVG(sourceSVG);
-    this.wrapper.children(sourceDoc.nodes.map(({shape}) => shape));
-    this.wrapper.scale(this.wrapperScale);
-
-    const targetDoc = this.parseSVG(targetSVG);
-    const sourceSlots = this.matchFragmentsToSlots(
-      this.getFragments(sourceDoc.nodes),
-      source,
-    );
-    const targetSlots = this.matchFragmentsToSlots(
-      this.getFragments(targetDoc.nodes),
-      target,
-    );
-
-    const pairs: LatexFragmentPair[] = [];
-    slots.forEach(({transition}, slot) => {
-      const from = sourceSlots.matched.get(slot) ?? null;
-      const to = targetSlots.matched.get(slot) ?? null;
-      if (from || to) {
-        pairs.push({from, to, transition});
-      }
-    });
-
-    const transition = this.fragmentTransition();
-    pairs.push(
-      ...this.alignFragments(sourceSlots.extra, targetSlots.extra).map(
-        pair => ({
-          ...pair,
-          transition,
-        }),
-      ),
-    );
-
-    yield* this.tweenFragments(
-      pairs,
-      {svg: targetSVG, tex: targetTex, document: targetDoc},
+    yield* runHeld(
+      this.groupMotion((sourceLayout, targetLayout) => {
+        const pairs: LatexGroupPair[] = [];
+        slots.forEach((fragment, slot) => {
+          const from = source.findIndex(part => part.slot === slot);
+          const to = target.findIndex(part => part.slot === slot);
+          if (from !== -1 || to !== -1) {
+            pairs.push({
+              from: from === -1 ? null : from,
+              to: to === -1 ? null : to,
+              transitions: this.transitionsOf(fragment.transition),
+            });
+          }
+        });
+        pairs.push(this.unclaimedPair(sourceLayout, targetLayout));
+        return pairs;
+      }, sourceTex),
+      () => this.tex.context.setter(targetTex),
       time,
       timingFunction,
     );
-  }
-
-  private static resolveSlots(
-    slots: LatexEditFragment[],
-    state: 'before' | 'after',
-  ): {slot: number; tex: string}[] {
-    return slots
-      .map((fragment, slot) => ({slot, tex: fragment[state]}))
-      .filter(({tex}) => tex.trim().length > 0);
-  }
-
-  private matchFragmentsToSlots(
-    fragments: LatexFragment[],
-    slots: {slot: number; tex: string}[],
-  ): {matched: Map<number, LatexFragment>; extra: LatexFragment[]} {
-    const matched = new Map<number, LatexFragment>();
-    const extra: LatexFragment[] = [];
-    let next = 0;
-
-    for (const fragment of fragments) {
-      const found = slots.findIndex(
-        ({tex}, index) => index >= next && tex.trim() === fragment.id,
-      );
-      if (found === -1) {
-        extra.push(fragment);
-        continue;
-      }
-      next = found + 1;
-      matched.set(slots[found].slot, fragment);
-    }
-
-    return {matched, extra};
   }
 
   /**
@@ -894,106 +1311,38 @@ export class Latex extends SVGNode {
     value: string[] | string,
     mapping: number[][],
     time: number,
-    timingFunction?: TimingFunction,
+    timingFunction: TimingFunction = easeInOutCubic,
   ) {
-    const logger = useLogger();
-    const parsedValue = this.tex.context.parse(value);
-    const newSVG = this.texToSvg(parsedValue);
-    const targetDoc = this.parseSVG(newSVG);
-
-    const timing: TimingFunction = timingFunction ?? easeInOutCubic;
-    const transition = this.fragmentTransition();
-
-    const sourceFragments = this.getFragments(this.document().nodes).map(
-      ({shapes}) => shapes,
-    );
-    const targetFragments = this.getFragments(targetDoc.nodes).map(
-      ({shapes}) => shapes,
-    );
-
-    const mappedTargetIndices = new Set<number>();
-    const animations: ThreadGenerator[] = [];
-
-    for (let srcIdx = 0; srcIdx < mapping.length; srcIdx++) {
-      const targetIndices = mapping[srcIdx];
-      const srcShapes = sourceFragments[srcIdx];
-
-      if (!srcShapes || srcShapes.length === 0) {
-        continue;
-      }
-
-      if (!targetIndices || targetIndices.length === 0) {
-        animations.push(...this.fadeOutShapes(srcShapes, time, timing));
-        continue;
-      }
-
-      for (let t = 0; t < targetIndices.length; t++) {
-        const tgtIdx = targetIndices[t];
-
-        if (tgtIdx < 0 || tgtIdx >= targetFragments.length) {
-          logger.warn(
-            `texMap: target index ${tgtIdx} is out of bounds (0-${targetFragments.length - 1})`,
-          );
-          continue;
-        }
-
-        mappedTargetIndices.add(tgtIdx);
-        const tgtShapes = targetFragments[tgtIdx];
-
-        if (t === 0) {
-          animations.push(
-            ...this.createFragmentMorphAnimations(
-              srcShapes,
-              tgtShapes,
-              time,
-              timing,
-              transition,
-            ),
-          );
-        } else {
-          const clonedSrc = srcShapes.map(shape => {
-            const clone = shape.clone();
-            this.wrapper.add(clone);
-            return clone;
-          });
-          animations.push(
-            ...this.createFragmentMorphAnimations(
-              clonedSrc,
-              tgtShapes,
-              time,
-              timing,
-              transition,
-            ),
-          );
-        }
-      }
-    }
-
-    for (
-      let srcIdx = mapping.length;
-      srcIdx < sourceFragments.length;
-      srcIdx++
-    ) {
-      const srcShapes = sourceFragments[srcIdx];
-      if (srcShapes) {
-        animations.push(...this.fadeOutShapes(srcShapes, time, timing));
-      }
-    }
-
-    for (let tgtIdx = 0; tgtIdx < targetFragments.length; tgtIdx++) {
-      if (mappedTargetIndices.has(tgtIdx)) {
-        continue;
-      }
-
-      animations.push(
-        ...this.fadeInShapes(targetFragments[tgtIdx], time, timing),
+    const fragments = (layout: LatexLayout) =>
+      layout.groups.flatMap(({glyphs}, index) =>
+        glyphs.length > 0 ? [index] : [],
       );
-    }
 
-    yield* all(...animations);
-
-    this.svg.context.setter(newSVG);
-    this.tex.context.setter(parsedValue);
-    this.wrapper.children(this.documentNodes);
+    yield* runHeld(
+      this.groupMotion((source, target) => {
+        const sourceFragments = fragments(source);
+        const targetFragments = fragments(target);
+        const transitions = this.resolvedTransitions();
+        const pairs: LatexGroupPair[] = [];
+        mapping.forEach((targets, sourceIndex) => {
+          const from = sourceFragments[sourceIndex];
+          if (from === undefined) return;
+          for (const targetIndex of targets) {
+            const to = targetFragments[targetIndex];
+            if (to === undefined) {
+              useLogger().warn(
+                `texMap: target index ${targetIndex} is out of bounds (0-${targetFragments.length - 1})`,
+              );
+              continue;
+            }
+            pairs.push({from, to, transitions});
+          }
+        });
+        return pairs;
+      }),
+      () => this.tex.context.setter(value),
+      time,
+      timingFunction,
+    );
   }
 }

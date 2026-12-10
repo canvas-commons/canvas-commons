@@ -9,6 +9,7 @@ export default defineConfig({
         './src/quickstart.ts',
         './src/tex.ts',
         './src/tex-fragments.ts',
+        './src/svg-clone.ts',
         './src/tweening-linear.ts',
         './src/tweening-cubic.ts',
         './src/tweening-color.ts',

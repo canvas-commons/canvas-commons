@@ -1,37 +1,45 @@
 import {
-  BBox,
-  Matrix2D,
-  PossibleSpacing,
-  RAD2DEG,
+  Color,
+  HeldMotion,
   SerializedVector2,
   SignalValue,
   SimpleSignal,
-  ThreadGenerator,
-  TimingFunction,
   Vector2,
-  all,
+  boolLerp,
   clampRemap,
-  delay,
+  createSignal,
   easeInOutSine,
-  isReactive,
   lazy,
-  threadable,
-  tween,
+  map,
   useLogger,
 } from '@canvas-commons/core';
 import {computed, signal} from '../decorators';
 import {PathMorpher, defaultMorpher} from '../morphers';
-import {DesiredLength, PossibleCanvasStyle} from '../partials';
+import {CanvasStyle, DesiredLength} from '../partials';
 import {applyTransformDiff, getTransformDiff} from '../utils/diff';
 import {getDomContainer} from '../utils/domContainer';
+import {RecentCache} from '../utils/RecentCache';
 import {Circle, CircleProps} from './Circle';
 import {Img, ImgProps} from './Img';
 import {Layout} from './Layout';
 import {Line, LineProps} from './Line';
-import {Node, NodeProps} from './Node';
+import {Node} from './Node';
+import {
+  getElementStyle,
+  getMatrixTransformation,
+  parseSVGRoot,
+  processSVGColor,
+} from './parseSVG';
 import {Path, PathProps} from './Path';
 import {Rect, RectProps} from './Rect';
 import {Shape, ShapeProps} from './Shape';
+
+// A reactive svg string makes a new document on every frame it changes.
+const MAX_DOCUMENTS = 256;
+// The parts of a morph's progress in which shapes change and fade.
+const MORPH_START = 0.2;
+const MORPH_END = 0.8;
+const FADE_OVERLAP = 0.15;
 
 /**
  * Represent SVG shape.
@@ -40,19 +48,28 @@ import {Shape, ShapeProps} from './Shape';
 export interface SVGShape {
   id: string;
   shape: Node;
+  children?: SVGShape[];
+}
+
+/** What every kind of {@link SVGShapeData} holds. */
+export interface SVGShapeDataBase {
+  id: string;
+  children?: SVGShapeData[];
 }
 
 /**
- * Data of SVGShape.
+ * Data of SVGShape, keyed by the kind of node it builds.
  * This can used many times  because it do not reference parent SVG.
  * This must build into SVGShape
  */
-export interface SVGShapeData {
-  id: string;
-  type: new (props: NodeProps) => Node;
-  props: ShapeProps;
-  children?: SVGShapeData[];
-}
+export type SVGShapeData = SVGShapeDataBase &
+  (
+    | {kind: 'path'; props: PathProps}
+    | {kind: 'rect'; props: RectProps}
+    | {kind: 'circle'; props: CircleProps}
+    | {kind: 'line'; props: LineProps}
+    | {kind: 'image'; props: ImgProps}
+  );
 
 /**
  * Represent SVG document that contains SVG shapes.
@@ -78,6 +95,20 @@ export interface SVGProps extends ShapeProps {
   morpher?: PathMorpher;
 }
 
+/** What a morph starts from: the document, the size and the shapes drawn. */
+interface SVGMorphStart {
+  left: SVGDocument;
+  drawnSize: Vector2;
+  shapes: SVGShape[];
+}
+
+/** A morph in flight: the shapes it draws and the document size it left. */
+interface SVGMorph {
+  progress: SimpleSignal<number>;
+  shapes: SVGShape[];
+  from: Vector2;
+}
+
 /**
 A Node for drawing and animating SVG images.
 
@@ -91,7 +122,7 @@ export class SVG extends Shape {
     return element;
   })
   protected static containerElement: HTMLDivElement;
-  private static svgNodesPool: Record<string, SVGDocumentData> = {};
+  private static svgNodesPool = new RecentCache<SVGDocumentData>(MAX_DOCUMENTS);
 
   /**
    * SVG string to be rendered
@@ -106,17 +137,17 @@ export class SVG extends Shape {
 
   protected readonly morpher: PathMorpher;
 
-  private lastTweenTargetSrc: string | null = null;
-  private lastTweenTargetDocument: SVGDocument | null = null;
+  /** The morph drawn, started last; the svg is its target. */
+  private readonly morph = createSignal<SVGMorph | null>(null);
 
   public constructor(props: SVGProps) {
     const {morpher, ...rest} = props;
     super(rest);
     this.morpher = morpher ?? defaultMorpher();
     this.wrapper = new Node({});
-    this.wrapper.children(this.documentNodes);
+    this.wrapper.children(this.drawnNodes);
     this.wrapper.scale(this.wrapperScale);
-    this.add(this.wrapper);
+    this.addOwned(this.wrapper);
   }
 
   /**
@@ -124,13 +155,17 @@ export class SVG extends Shape {
    * @param id - An id to query.
    */
   public getChildrenById(id: string) {
-    return this.document()
-      .nodes.filter(node => node.id === id)
+    const drawn = (shapes: SVGShape[]): SVGShape[] =>
+      shapes.flatMap(shape =>
+        shape.children ? drawn(shape.children) : [shape],
+      );
+    return drawn(this.document().nodes)
+      .filter(node => node.id === id)
       .map(({shape}) => shape);
   }
 
   protected override desiredSize(): SerializedVector2<DesiredLength> {
-    const docSize = this.document().size;
+    const docSize = this.drawnDocumentSize();
     const scale = this.calculateWrapperScale(
       docSize,
       super.desiredSize() as SerializedVector2<number | null>,
@@ -178,14 +213,32 @@ export class SVG extends Shape {
    * Convert `SVGShapeData` to `SVGShape`.
    * @param data - `SVGShapeData` to convert.
    */
-  protected buildShape({id, type, props, children}: SVGShapeData): SVGShape {
+  protected buildShape(data: SVGShapeData): SVGShape {
+    const built = data.children?.map(ch => this.buildShape(ch));
     return {
-      id,
-      shape: new type({
-        children: children?.map(ch => this.buildShape(ch).shape),
-        ...this.processElementStyle(props),
-      }),
+      id: data.id,
+      shape: this.buildNode(
+        data,
+        built?.map(ch => ch.shape),
+      ),
+      children: built,
     };
+  }
+
+  private buildNode(data: SVGShapeData, children: Node[] | undefined): Node {
+    const style = this.elementStyle(data.props);
+    switch (data.kind) {
+      case 'path':
+        return new Path({...data.props, ...style, children});
+      case 'rect':
+        return new Rect({...data.props, ...style, children});
+      case 'circle':
+        return new Circle({...data.props, ...style, children});
+      case 'line':
+        return new Line({...data.props, ...style, children});
+      case 'image':
+        return new Img({...data.props, ...style, children});
+    }
   }
 
   /**
@@ -197,178 +250,188 @@ export class SVG extends Shape {
   }
 
   /**
-   * Create a tweening list to tween between two SVG nodes.
-   * @param from - The initial node,
-   * @param to - The final node.
-   * @param duration - The duration of the tween.
-   * @param timing - The timing function.
+   * Bind the shape of `from` to the way to the shape of `to`.
+   * @param from - The node that moves.
+   * @param to - The node it becomes.
+   * @param at - How far along the way `from` is, from 0 to 1.
    */
-  protected *generateTransformer(
-    from: Node,
-    to: Node,
-    duration: number,
-    timing: TimingFunction,
-  ): Generator<ThreadGenerator> {
-    yield from.position(to.position(), duration, timing);
-    yield from.scale(to.scale(), duration, timing);
-    yield from.rotation(to.rotation(), duration, timing);
-    yield from.skew(to.skew(), duration, timing);
-    if (
-      from instanceof Path &&
-      to instanceof Path &&
-      from.data() !== to.data()
-    ) {
-      const toData = to.data();
-      const interpolator = this.morpher.createInterpolator(from.data(), toData);
-
-      yield from.data(toData, duration, timing, (_from, _to, value) =>
-        interpolator(value),
+  protected transformWith(from: Node, to: Node, at: () => number) {
+    follow(from.position, to.position(), Vector2.lerp, at);
+    follow(from.scale, to.scale(), Vector2.lerp, at);
+    follow(from.rotation, to.rotation(), map, at);
+    follow(from.skew, to.skew(), Vector2.lerp, at);
+    follow(from.opacity, to.opacity(), map, at);
+    if (from instanceof Path && to instanceof Path) {
+      const interpolator = this.morpher.createInterpolator(
+        from.data(),
+        to.data(),
       );
+      from.data(() => interpolator(at()));
     }
     if (from instanceof Layout && to instanceof Layout) {
-      yield from.size(to.size(), duration, timing);
+      follow(from.size, to.size(), Vector2.lerp, at);
     }
     if (from instanceof Shape && to instanceof Shape) {
-      yield from.fill(to.fill(), duration, timing);
-      yield from.stroke(to.stroke(), duration, timing);
-      yield from.lineWidth(to.lineWidth(), duration, timing);
+      followStyle(from.fill, to.fill(), at);
+      followStyle(from.stroke, to.stroke(), at);
+      follow(from.lineWidth, to.lineWidth(), map, at);
     }
 
     const fromChildren = from.children();
     const toChildren = to.children();
-    for (let i = 0; i < fromChildren.length; i++) {
-      yield* this.generateTransformer(
-        fromChildren[i],
-        toChildren[i],
-        duration,
-        timing,
-      );
+    for (let i = 0; i < Math.min(fromChildren.length, toChildren.length); i++) {
+      this.transformWith(fromChildren[i], toChildren[i], at);
     }
   }
 
-  @threadable()
-  protected *tweenSvg(
-    value: SignalValue<string>,
-    time: number,
-    timingFunction: TimingFunction,
+  /** Bind a shape to the way to its partner, opening a clip its partner lacks. */
+  private transformShapeWith(
+    from: SVGShape,
+    to: SVGShape,
+    documentSize: Vector2,
+    at: () => number,
   ) {
-    const newValue = isReactive(value) ? value() : value;
-    let newSVG: SVGDocument;
-    try {
-      newSVG = this.parseSVG(newValue);
-    } catch (e) {
-      useLogger().warn(`Failed to parse SVG during tween: ${e}`);
-      newSVG = {size: new Vector2(0, 0), nodes: []};
-    }
-    const currentSVG = this.document();
-
-    if (currentSVG.nodes.length === 0 || newSVG.nodes.length === 0) {
-      this.svg.context.setter(newValue);
+    if (!from.children || to.children) {
+      this.transformWith(from.shape, to.shape, at);
       return;
     }
 
-    const diff = getTransformDiff(currentSVG.nodes, newSVG.nodes);
+    follow(from.shape.position, Vector2.zero, Vector2.lerp, at);
+    follow(from.shape.scale, Vector2.one, Vector2.lerp, at);
+    follow(from.shape.rotation, 0, map, at);
+    follow(from.shape.skew, Vector2.zero, Vector2.lerp, at);
+    if (from.shape instanceof Layout) {
+      follow(from.shape.size, documentSize, Vector2.lerp, at);
+    }
+    for (const child of from.children) {
+      this.transformWith(child.shape, to.shape, at);
+    }
+  }
 
-    this.lastTweenTargetSrc = newValue;
-    this.lastTweenTargetDocument = newSVG;
+  /** Wrap a shape of `shapes` in a clip of a document of `size`, in place. */
+  private static enterViewport(
+    shapes: SVGShape[],
+    size: Vector2,
+    shape: SVGShape,
+  ) {
+    const clipped: SVGShape = {
+      id: shape.id,
+      shape: new Rect({
+        size,
+        clip: true,
+        fill: null,
+        stroke: null,
+        layout: false,
+        children: [shape.shape],
+      }),
+      children: [shape],
+    };
+    shapes[shapes.indexOf(shape)] = clipped;
+    return clipped;
+  }
 
-    applyTransformDiff(currentSVG.nodes, diff, ({shape, ...rest}) => ({
-      ...rest,
-      shape: shape.clone(),
-    }));
-    this.wrapper.children(currentSVG.nodes.map(shape => shape.shape));
-    for (const item of currentSVG.nodes) {
-      item.shape.parent(this.wrapper);
+  protected motionSvg(): HeldMotion<SVGMorphStart> {
+    return {
+      capture: () => {
+        const left = this.document();
+        return {
+          left,
+          drawnSize: this.drawnDocumentSize(),
+          shapes: (this.morph()?.shapes ?? left.nodes).map(cloneShape),
+        };
+      },
+      plan: (start, progress) => this.planMorph(start, progress),
+      release: progress => {
+        const morph = this.morph();
+        if (morph?.progress === progress) this.endMorph(morph);
+      },
+      releaseAll: () => {
+        const morph = this.morph();
+        if (morph) this.endMorph(morph);
+      },
+    };
+  }
+
+  private planMorph(
+    {left, drawnSize, shapes}: SVGMorphStart,
+    progress: SimpleSignal<number>,
+  ) {
+    const right = this.document();
+    if (left !== right) {
+      for (const {shape} of left.nodes) shape.dispose();
+    }
+    const from = drawnSize.x > 0 || drawnSize.y > 0 ? drawnSize : right.size;
+
+    const diff = getTransformDiff(shapes, right.nodes);
+    for (const item of diff.inserted) {
+      item.current = cloneShape(item.current);
+    }
+    applyTransformDiff(shapes, diff, cloneShape);
+    for (const item of diff.transformed) {
+      if (!item.from.current.children && item.to.current.children) {
+        item.from.current = SVG.enterViewport(shapes, from, item.from.current);
+      }
     }
 
-    const beginning = 0.2;
-    const ending = 0.8;
-    const overlap = 0.15;
-
-    const transformator: ThreadGenerator[] = [];
-    const transformatorTime = (ending - beginning) * time;
-    const transformatorDelay = beginning * time;
-
+    for (const {current} of diff.deleted) {
+      const opacity = current.shape.opacity();
+      current.shape.opacity(
+        () =>
+          opacity * clampRemap(0, MORPH_START + FADE_OVERLAP, 1, 0, progress()),
+      );
+    }
+    for (const {current} of diff.inserted) {
+      const opacity = current.shape.opacity();
+      current.shape.opacity(
+        () =>
+          opacity * clampRemap(MORPH_END - FADE_OVERLAP, 1, 0, 1, progress()),
+      );
+    }
+    const at = () => clampRemap(MORPH_START, MORPH_END, 0, 1, progress());
     for (const item of diff.transformed) {
-      transformator.push(
-        ...this.generateTransformer(
-          item.from.current.shape,
-          item.to.current.shape,
-          transformatorTime,
-          timingFunction,
-        ),
+      this.transformShapeWith(
+        item.from.current,
+        item.to.current,
+        right.size,
+        at,
       );
     }
 
-    const autoWidth = this.width.isInitial();
-    const autoHeight = this.height.isInitial();
-    this.wrapper.scale(
-      this.calculateWrapperScale(currentSVG.size, this.getCurrentSize()),
-    );
+    const older = this.morph();
+    if (older) this.endMorph(older);
+    this.morph({progress, shapes, from});
+  }
 
-    const baseTween = tween(
-      time,
-      value => {
-        const progress = timingFunction(value);
-        const remapped = clampRemap(beginning, ending, 0, 1, progress);
+  private endMorph(morph: SVGMorph) {
+    this.morph(null);
+    for (const {shape} of morph.shapes) shape.dispose();
+  }
 
-        const scale = this.wrapper.scale();
-        if (autoWidth) {
-          this.width(
-            easeInOutSine(remapped, currentSVG.size.x, newSVG.size.x) * scale.x,
-          );
-        }
-
-        if (autoHeight) {
-          this.height(
-            easeInOutSine(remapped, currentSVG.size.y, newSVG.size.y) * scale.y,
-          );
-        }
-
-        const deletedOpacity = clampRemap(
-          0,
-          beginning + overlap,
-          1,
-          0,
-          progress,
-        );
-        for (const {current} of diff.deleted) {
-          current.shape.opacity(deletedOpacity);
-        }
-
-        const insertedOpacity = clampRemap(ending - overlap, 1, 0, 1, progress);
-        for (const {current} of diff.inserted) {
-          current.shape.opacity(insertedOpacity);
-        }
-      },
-      () => {
-        this.wrapper.children(this.documentNodes);
-        if (autoWidth) this.width.reset();
-        if (autoHeight) this.height.reset();
-
-        for (const {current} of diff.deleted) current.shape.dispose();
-        for (const {from} of diff.transformed) {
-          from.current.shape.dispose();
-        }
-        this.wrapper.scale(this.wrapperScale);
-      },
-    );
-    yield* all(
-      this.wrapper.scale(
-        this.calculateWrapperScale(newSVG.size, this.getCurrentSize()),
-        time,
-        timingFunction,
-      ),
-      baseTween,
-      delay(transformatorDelay, all(...transformator)),
-    );
+  public override dispose() {
+    const morph = this.morph();
+    if (morph) this.endMorph(morph);
+    this.morph.context.dispose();
+    super.dispose();
   }
 
   @computed()
   protected wrapperScale(): Vector2 {
     return this.calculateWrapperScale(
-      this.document().size,
+      this.drawnDocumentSize(),
       this.getCurrentSize(),
+    );
+  }
+
+  /** The document size drawn: the target's, or a morph's way to it. */
+  @computed()
+  private drawnDocumentSize(): Vector2 {
+    const size = this.document().size;
+    const morph = this.morph();
+    if (!morph) return size;
+    const shift = clampRemap(MORPH_START, MORPH_END, 0, 1, morph.progress());
+    return new Vector2(
+      easeInOutSine(shift, morph.from.x, size.x),
+      easeInOutSine(shift, morph.from.y, size.y),
     );
   }
 
@@ -378,20 +441,13 @@ export class SVG extends Shape {
   @computed()
   protected document(): SVGDocument {
     try {
-      const src = this.svg();
-      if (this.lastTweenTargetDocument && src === this.lastTweenTargetSrc) {
-        return this.lastTweenTargetDocument;
-      }
-      return this.parseSVG(src);
+      return this.parseSVG(this.svg());
     } catch (e) {
       useLogger().warn(`Failed to parse SVG document: ${e}`);
       return {
         size: new Vector2(0, 0),
         nodes: [],
       };
-    } finally {
-      this.lastTweenTargetSrc = null;
-      this.lastTweenTargetDocument = null;
     }
   }
 
@@ -403,27 +459,26 @@ export class SVG extends Shape {
     return this.document().nodes.map(node => node.shape);
   }
 
-  /**
-   * Convert SVG colors in Shape properties to Canvas Commons colors.
-   * @param param - Shape properties.
-   * @returns Converted Shape properties.
-   */
-  private processElementStyle({
+  @computed()
+  private drawnNodes(): Node[] {
+    return this.morph()?.shapes.map(({shape}) => shape) ?? this.documentNodes();
+  }
+
+  /** Convert the SVG colors of a shape to Canvas Commons colors. */
+  private elementStyle({
     fill,
     stroke,
     lineWidth,
     strokeFirst,
-    ...rest
   }: ShapeProps): ShapeProps {
     return {
-      fill: fill === 'currentColor' ? this.fill : SVG.processSVGColor(fill),
+      fill: fill === 'currentColor' ? this.fill : processSVGColor(fill),
       stroke:
         stroke === undefined || stroke === 'currentColor'
           ? this.stroke
-          : SVG.processSVGColor(stroke),
+          : processSVGColor(stroke),
       lineWidth: lineWidth || this.lineWidth,
       strokeFirst: strokeFirst ?? this.strokeFirst,
-      ...rest,
     };
   }
 
@@ -432,8 +487,8 @@ export class SVG extends Shape {
    * @param svg - And SVG string to be parsed.
    * @returns `SVGDocumentData` that can be used to build SVGDocument.
    */
-  protected static parseSVGData(svg: string) {
-    const cached = SVG.svgNodesPool[svg];
+  protected static parseSVGData(svg: string): SVGDocumentData {
+    const cached = SVG.svgNodesPool.get(svg);
     if (cached && (cached.size.x > 0 || cached.size.y > 0)) return cached;
 
     SVG.containerElement.innerHTML = svg;
@@ -445,428 +500,71 @@ export class SVG extends Shape {
         message: 'Invalid SVG',
         object: svg,
       });
-      return {
-        size: new Vector2(0, 0),
-        nodes: [],
-      } as SVGDocumentData;
+      return {size: new Vector2(0, 0), nodes: []};
     }
 
-    let viewBox = new BBox();
-    let size = new Vector2();
-
-    const hasViewBox = svgRoot.hasAttribute('viewBox');
-    const hasSize =
-      svgRoot.hasAttribute('width') || svgRoot.hasAttribute('height');
-
-    if (hasViewBox) {
-      const {x, y, width, height} = svgRoot.viewBox.baseVal;
-      viewBox = new BBox(x, y, width, height);
-
-      if (!hasSize) size = viewBox.size;
-    }
-
-    if (hasSize) {
-      size = new Vector2(
-        svgRoot.width.baseVal.value,
-        svgRoot.height.baseVal.value,
-      );
-
-      if (!hasViewBox) viewBox = new BBox(0, 0, size.width, size.height);
-    }
-
-    if (!hasViewBox && !hasSize) {
-      viewBox = new BBox(svgRoot.getBBox());
-      size = viewBox.size;
-    }
-
-    const scale = size.div(viewBox.size);
-    const center = viewBox.center;
-
-    const rootTransform = new DOMMatrix()
-      .scaleSelf(scale.x, scale.y)
-      .translateSelf(-center.x, -center.y);
-
-    const nodes = Array.from(
-      SVG.extractGroupNodes(
-        svgRoot,
-        svgRoot,
-        rootTransform,
-        SVG.getElementStyle(svgRoot, {}),
-      ),
-    );
-
-    const builder: SVGDocumentData = {
-      size,
-      nodes,
-    };
-    SVG.svgNodesPool[svg] = builder;
+    const builder = parseSVGRoot(svgRoot);
+    SVG.svgNodesPool.set(svg, builder);
     return builder;
   }
 
-  /**
-   * Get position, rotation, scale and skew from Matrix transformation as Shape
-   * properties.
-   *
-   * A node applies skew last, so a QR decomposition keeps the shear.
-   *
-   * @param transform - Matrix transformation
-   * @returns CanvasCommons Shape properties
-   */
   protected static getMatrixTransformation(transform: DOMMatrix): ShapeProps {
-    const matrix = new Matrix2D(transform);
-    const scaleX = matrix.x.magnitude;
-    const degenerate = scaleX === 0;
-
-    return {
-      position: matrix.translation,
-      rotation: matrix.rotation,
-      scale: {
-        x: scaleX,
-        y: degenerate ? matrix.y.magnitude : matrix.determinant / scaleX,
-      },
-      skew: {
-        x: degenerate
-          ? 0
-          : Math.atan(matrix.x.dot(matrix.y) / (scaleX * scaleX)) * RAD2DEG,
-        y: 0,
-      },
-    };
+    return getMatrixTransformation(transform);
   }
 
-  /**
-   * Convert an SVG color into a Canvas Commons color.
-   * @param color - SVG color.
-   * @returns Canvas Commons color.
-   */
-  private static processSVGColor(
-    color: SignalValue<PossibleCanvasStyle> | undefined,
-  ): SignalValue<PossibleCanvasStyle> | undefined {
-    if (color === 'transparent' || color === 'none') {
-      return null;
-    }
-
-    return color;
-  }
-
-  /**
-   * Get the final transformation matrix for the given SVG element.
-   * @param element - SVG element.
-   * @param parentTransform - The transformation matrix of the parent.
-   */
-  private static getElementTransformation(
-    element: SVGGraphicsElement,
-    parentTransform: DOMMatrix,
-  ) {
-    const transform = element.transform.baseVal.consolidate();
-    const transformMatrix = (
-      transform ? parentTransform.multiply(transform.matrix) : parentTransform
-    ).translate(
-      SVG.parseNumberAttribute(element, 'x'),
-      SVG.parseNumberAttribute(element, 'y'),
-    );
-    return transformMatrix;
-  }
-
-  private static parseLineCap(name: string | null): CanvasLineCap | null {
-    if (!name) return null;
-    if (name === 'butt' || name === 'round' || name === 'square') return name;
-
-    useLogger().warn(`SVG: invalid line cap "${name}"`);
-    return null;
-  }
-
-  private static parseLineJoin(name: string | null): CanvasLineJoin | null {
-    if (!name) return null;
-    if (name === 'bevel' || name === 'miter' || name === 'round') return name;
-
-    if (name === 'arcs' || name === 'miter-clip') {
-      useLogger().warn(`SVG: line join is not supported "${name}"`);
-    } else {
-      useLogger().warn(`SVG: invalid line join "${name}"`);
-    }
-    return null;
-  }
-
-  private static parseLineDash(value: string | null): number[] | null {
-    if (!value) return null;
-
-    const list = value.split(/,|\s+/);
-    if (list.findIndex(str => str.endsWith('%')) > 0) {
-      useLogger().warn(`SVG: percentage line dash are ignored`);
-      return null;
-    }
-    return list.map(str => parseFloat(str));
-  }
-
-  private static parseDashOffset(value: string | null): number | null {
-    if (!value) return null;
-    const trimmed = value.trim();
-    if (trimmed.endsWith('%')) {
-      useLogger().warn(`SVG: percentage line dash offset are ignored`);
-    }
-    return parseFloat(trimmed);
-  }
-
-  private static parseOpacity(value: string | null): number | null {
-    if (!value) return null;
-    if (value.endsWith('%')) return parseFloat(value) / 100;
-    return parseFloat(value);
-  }
-
-  /** Read a presentation property, preferring `style` over the attribute. */
-  private static getPresentationProperty(
-    element: SVGGraphicsElement,
-    name: string,
-  ): string | null {
-    return element.style.getPropertyValue(name) || element.getAttribute(name);
-  }
-
-  /**
-   * Convert the SVG element's style to a Canvas Commons Shape properties.
-   * @param element - An SVG element whose style should be converted.
-   * @param inheritedStyle - The parent style that should be inherited.
-   */
   protected static getElementStyle(
     element: SVGGraphicsElement,
     inheritedStyle: ShapeProps,
   ): ShapeProps {
-    const lineWidth = this.getPresentationProperty(element, 'stroke-width');
-
-    return {
-      fill:
-        this.getPresentationProperty(element, 'fill') ?? inheritedStyle.fill,
-      stroke:
-        this.getPresentationProperty(element, 'stroke') ??
-        inheritedStyle.stroke,
-      lineWidth:
-        lineWidth === null ? inheritedStyle.lineWidth : parseFloat(lineWidth),
-      lineCap:
-        this.parseLineCap(
-          this.getPresentationProperty(element, 'stroke-linecap'),
-        ) ?? inheritedStyle.lineCap,
-      lineJoin:
-        this.parseLineJoin(
-          this.getPresentationProperty(element, 'stroke-linejoin'),
-        ) ?? inheritedStyle.lineJoin,
-      lineDash:
-        this.parseLineDash(
-          this.getPresentationProperty(element, 'stroke-dasharray'),
-        ) ?? inheritedStyle.lineDash,
-      lineDashOffset:
-        this.parseDashOffset(
-          this.getPresentationProperty(element, 'stroke-dashoffset'),
-        ) ?? inheritedStyle.lineDashOffset,
-      opacity:
-        this.parseOpacity(this.getPresentationProperty(element, 'opacity')) ??
-        inheritedStyle.opacity,
-      layout: false,
-    };
+    return getElementStyle(element, inheritedStyle);
   }
+}
 
-  /**
-   * Extract `SVGShapeData` list from the SVG element's children.
-   * This will not extract the current element's shape.
-   * @param element - An element whose children will be extracted.
-   * @param svgRoot - The SVG root ("svg" tag) of the element.
-   * @param parentTransform - The transformation matrix applied to the parent.
-   * @param inheritedStyle - The style of the current SVG `element` that the children should inherit.
-   */
-  private static *extractGroupNodes(
-    element: SVGElement,
-    svgRoot: Element,
-    parentTransform: DOMMatrix,
-    inheritedStyle: ShapeProps,
-  ): Generator<SVGShapeData> {
-    for (const child of element.children) {
-      if (!(child instanceof SVGGraphicsElement)) continue;
+/** Copy a drawn shape with the values it has now. */
+function cloneShape(shape: SVGShape): SVGShape {
+  return pairShapes(shape, shape.shape.snapshotClone());
+}
 
-      yield* this.extractElementNodes(
-        child,
-        svgRoot,
-        parentTransform,
-        inheritedStyle,
-      );
-    }
-  }
+function pairShapes(shape: SVGShape, node: Node): SVGShape {
+  const nodes = node.children();
+  return {
+    id: shape.id,
+    shape: node,
+    children: shape.children?.map((child, index) =>
+      pairShapes(child, nodes[index]),
+    ),
+  };
+}
 
-  /**
-   * Parse a number from an SVG element attribute.
-   * @param element - SVG element whose attribute will be parsed.
-   * @param name - The name of the attribute to parse.
-   * @returns a parsed number or `0` if the attribute is not defined.
-   */
-  private static parseNumberAttribute(
-    element: SVGElement,
-    name: string,
-  ): number {
-    return parseFloat(element.getAttribute(name) ?? '0');
-  }
+interface Followable<T> {
+  (): T;
+  (value: () => T): unknown;
+}
 
-  /**
-   * Extract `SVGShapeData` list from the SVG element.
-   * This will also recursively extract shapes from its children.
-   * @param child - An SVG element to extract.
-   * @param svgRoot - The SVG root ("svg" tag) of the element.
-   * @param parentTransform - The transformation matrix applied to the parent.
-   * @param inheritedStyle - The style of the parent SVG element that the element should inherit.
-   */
-  private static *extractElementNodes(
-    child: SVGGraphicsElement,
-    svgRoot: Element,
-    parentTransform: DOMMatrix,
-    inheritedStyle: ShapeProps,
-  ): Generator<SVGShapeData> {
-    const transformMatrix = SVG.getElementTransformation(
-      child,
-      parentTransform,
-    );
-    const style = SVG.getElementStyle(child, inheritedStyle);
-    const id = child.id ?? '';
-    if (child.tagName === 'g') {
-      yield* SVG.extractGroupNodes(child, svgRoot, transformMatrix, style);
-    } else if (child.tagName === 'svg' && child instanceof SVGSVGElement) {
-      let nestedTransform = transformMatrix;
+/** Bind `signal` to the way from its value now to `to`. */
+function follow<T>(
+  signal: Followable<T>,
+  to: T,
+  lerp: (from: T, to: T, value: number) => T,
+  at: () => number,
+) {
+  const from = signal();
+  signal(() => lerp(from, to, at()));
+}
 
-      if (child.hasAttribute('viewBox')) {
-        const vb = child.viewBox.baseVal;
-        const width = SVG.parseNumberAttribute(child, 'width') || vb.width;
-        const height = SVG.parseNumberAttribute(child, 'height') || vb.height;
-
-        const scaleX = vb.width > 0 ? width / vb.width : 1;
-        const scaleY = vb.height > 0 ? height / vb.height : 1;
-
-        nestedTransform = nestedTransform
-          .scale(scaleX, scaleY)
-          .translate(-vb.x, -vb.y);
-      }
-
-      yield* SVG.extractGroupNodes(child, svgRoot, nestedTransform, style);
-    } else if (child.tagName === 'use') {
-      const hrefElement = svgRoot.querySelector(
-        (child as SVGUseElement).href.baseVal,
-      );
-      if (!(hrefElement instanceof SVGGraphicsElement)) {
-        useLogger().warn(`invalid SVG use tag. element "${child.outerHTML}"`);
-        return;
-      }
-
-      yield* SVG.extractElementNodes(
-        hrefElement,
-        svgRoot,
-        transformMatrix,
-        inheritedStyle,
-      );
-    } else if (child.tagName === 'path') {
-      const data = child.getAttribute('d');
-      if (!data) {
-        useLogger().warn('blank path data at ' + child.id);
-        return;
-      }
-      const transformation = transformMatrix;
-      yield {
-        id: id || 'path',
-        type: Path as unknown as new (props: NodeProps) => Node,
-        props: {
-          data,
-          tweenAlignPath: true,
-          ...SVG.getMatrixTransformation(transformation),
-          ...style,
-        } as PathProps,
-      };
-    } else if (child.tagName === 'rect') {
-      const width = SVG.parseNumberAttribute(child, 'width');
-      const height = SVG.parseNumberAttribute(child, 'height');
-      const rx = SVG.parseNumberAttribute(child, 'rx');
-      const ry = SVG.parseNumberAttribute(child, 'ry');
-
-      const bbox = new BBox(0, 0, width, height);
-      const center = bbox.center;
-      const transformation = transformMatrix.translate(center.x, center.y);
-
-      yield {
-        id: id || 'rect',
-        type: Rect,
-        props: {
-          width,
-          height,
-          radius: [rx, ry],
-          ...SVG.getMatrixTransformation(transformation),
-          ...style,
-        } as RectProps,
-      };
-    } else if (['circle', 'ellipse'].includes(child.tagName)) {
-      const cx = SVG.parseNumberAttribute(child, 'cx');
-      const cy = SVG.parseNumberAttribute(child, 'cy');
-      const size: PossibleSpacing =
-        child.tagName === 'circle'
-          ? SVG.parseNumberAttribute(child, 'r') * 2
-          : [
-              SVG.parseNumberAttribute(child, 'rx') * 2,
-              SVG.parseNumberAttribute(child, 'ry') * 2,
-            ];
-
-      const transformation = transformMatrix.translate(cx, cy);
-
-      yield {
-        id: id || child.tagName,
-        type: Circle,
-        props: {
-          size,
-          ...style,
-          ...SVG.getMatrixTransformation(transformation),
-        } as CircleProps,
-      };
-    } else if (['line', 'polyline', 'polygon'].includes(child.tagName)) {
-      const numbers =
-        child.tagName === 'line'
-          ? ['x1', 'y1', 'x2', 'y2'].map(attr =>
-              SVG.parseNumberAttribute(child, attr),
-            )
-          : child
-              .getAttribute('points')!
-              .match(/-?[\d.e+-]+/g)!
-              .map(value => parseFloat(value));
-      const points = numbers.reduce<number[][]>((accum, current) => {
-        let last = accum.at(-1);
-        if (!last || last.length === 2) {
-          last = [];
-          accum.push(last);
-        }
-        last.push(current);
-        return accum;
-      }, []);
-
-      if (child.tagName === 'polygon') points.push(points[0]);
-
-      yield {
-        id: id || child.tagName,
-        type: Line as unknown as new (props: NodeProps) => Node,
-        props: {
-          points,
-          ...style,
-          ...SVG.getMatrixTransformation(transformMatrix),
-        } as LineProps,
-      };
-    } else if (child.tagName === 'image') {
-      const x = SVG.parseNumberAttribute(child, 'x');
-      const y = SVG.parseNumberAttribute(child, 'y');
-      const width = SVG.parseNumberAttribute(child, 'width');
-      const height = SVG.parseNumberAttribute(child, 'height');
-      const href = child.getAttribute('href') ?? '';
-
-      const bbox = new BBox(x, y, width, height);
-      const center = bbox.center;
-      const transformation = transformMatrix.translate(center.x, center.y);
-
-      yield {
-        id: id || child.tagName,
-        type: Img,
-        props: {
-          src: href,
-          ...style,
-          ...SVG.getMatrixTransformation(transformation),
-        } as ImgProps,
-      };
-    }
+/** Bind a paint to the way to `to`; a paint that is not a color switches halfway. */
+function followStyle(
+  signal: Followable<CanvasStyle>,
+  to: CanvasStyle,
+  at: () => number,
+) {
+  const from = signal();
+  if (
+    (from === null || from instanceof Color) &&
+    (to === null || to instanceof Color)
+  ) {
+    signal(() => Color.lerp(from, to, at()));
+  } else {
+    signal(() => boolLerp(from, to, at()));
   }
 }

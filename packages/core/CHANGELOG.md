@@ -1,5 +1,35 @@
 # Change Log
 
+## 0.5.0
+
+### Patch Changes
+
+- [#237](https://github.com/canvas-commons/canvas-commons/pull/237) [`a1b99ed`](https://github.com/canvas-commons/canvas-commons/commit/a1b99ed4bd63e043a5e49a4371ec0320235aedc3) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Run the `finally` blocks of all descendant tasks when a task is canceled. A
+  yield in a `finally` block is skipped with a warning.
+
+- [#237](https://github.com/canvas-commons/canvas-commons/pull/237) [`84d8766`](https://github.com/canvas-commons/canvas-commons/commit/84d876600a774547d5bf4765f1909a3c15e2b0fa) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Add `createMotionStack`, a signal map of motion entries. A progress signal
+  releases the entries it owns.
+
+- [#237](https://github.com/canvas-commons/canvas-commons/pull/237) [`84d8766`](https://github.com/canvas-commons/canvas-commons/commit/84d876600a774547d5bf4765f1909a3c15e2b0fa) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Add `createSignalMap`, a reactive map whose entries and keys are signals.
+
+- [#287](https://github.com/canvas-commons/canvas-commons/pull/287) [`f241ef3`](https://github.com/canvas-commons/canvas-commons/commit/f241ef36811db7c6da3c0e645934097397c63158) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Stop the exporter when a render is aborted before the first frame. Previously
+  the exporter's `stop()` was never called, and the renderer kept a reference to
+  it.
+
+- [#293](https://github.com/canvas-commons/canvas-commons/pull/293) [`52f97b5`](https://github.com/canvas-commons/canvas-commons/commit/52f97b580cf0e388fc5dc68d2defdc15f86a1387) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Release the render lock when an `onFinished` listener throws. Previously the
+  next `render()` call never started.
+
+- [#288](https://github.com/canvas-commons/canvas-commons/pull/288) [`9111bd8`](https://github.com/canvas-commons/canvas-commons/commit/9111bd86f9c73a0b126e20be3496004b23dafd1f) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Reject the promise of `Renderer.renderFrame` with the error that stopped the
+  frame. It used to log the error and resolve as if the frame was saved.
+
+- [#285](https://github.com/canvas-commons/canvas-commons/pull/285) [`847d58c`](https://github.com/canvas-commons/canvas-commons/commit/847d58cd38c022b13b07d03dd474cdec5d42fd2c) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Fix `tsc` errors in fresh TypeScript projects without `skipLibCheck`. Core now
+  depends on `@types/chroma-js` and declares asset modules with `export default`.
+  The TypeScript template no longer loads every `@types` package implicitly.
+
+- [#237](https://github.com/canvas-commons/canvas-commons/pull/237) [`a1b99ed`](https://github.com/canvas-commons/canvas-commons/commit/a1b99ed4bd63e043a5e49a4371ec0320235aedc3) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Fix `cancel()` and `join()` ignoring tasks from `spawn()` when called from a
+  nested thread or on the same frame, `any()` without tasks never ending, and
+  `join(false, ...)` waiting for a finished task.
+
 ## 0.4.0
 
 ### Minor Changes

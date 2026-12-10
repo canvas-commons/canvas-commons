@@ -1,5 +1,27 @@
 # Change Log
 
+## 0.5.0
+
+### Patch Changes
+
+- [#235](https://github.com/canvas-commons/canvas-commons/pull/235) [`1827684`](https://github.com/canvas-commons/canvas-commons/commit/1827684e3033ac7756f602fe999b6ba837c3e825) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Speed up path morphs made by the default morpher, such as Latex and SVG glyph
+  morphs.
+
+- [#235](https://github.com/canvas-commons/canvas-commons/pull/235) [`11ab6a6`](https://github.com/canvas-commons/canvas-commons/commit/11ab6a631044e87e0c69a7762f5e62dd9a01e3e6) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Keep unchanged glyphs in place when a Latex formula without `{{}}` fragments
+  tweens, instead of morphing each glyph into its neighbor.
+
+- [#241](https://github.com/canvas-commons/canvas-commons/pull/241) [`c363d2e`](https://github.com/canvas-commons/canvas-commons/commit/c363d2eef645d0ab878485fb7a0952428eae17d5) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Upgrade `@preact/signals` to v2. `useSignalEffect` callbacks re-run on the next
+  animation frame, and signal-to-DOM bindings in JSX update after the Preact
+  render pass. An editor plugin that reads the DOM or subscribes to an event right
+  after it writes a signal must wait a frame.
+
+- [#286](https://github.com/canvas-commons/canvas-commons/pull/286) [`4556445`](https://github.com/canvas-commons/canvas-commons/commit/45564455505d7ef61a6bfb6c85eef777d368cb48) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Fix a stack overflow when a node declares a signal named like an inherited
+  accessor, such as `state` (`Node.getState`). A `get`, `set`, `tween` or
+  `getDefault` method now counts as a signal's accessor only when the class that
+  defines it also declares the signal.
+- Updated dependencies [[`a1b99ed`](https://github.com/canvas-commons/canvas-commons/commit/a1b99ed4bd63e043a5e49a4371ec0320235aedc3), [`84d8766`](https://github.com/canvas-commons/canvas-commons/commit/84d876600a774547d5bf4765f1909a3c15e2b0fa), [`84d8766`](https://github.com/canvas-commons/canvas-commons/commit/84d876600a774547d5bf4765f1909a3c15e2b0fa), [`f241ef3`](https://github.com/canvas-commons/canvas-commons/commit/f241ef36811db7c6da3c0e645934097397c63158), [`52f97b5`](https://github.com/canvas-commons/canvas-commons/commit/52f97b580cf0e388fc5dc68d2defdc15f86a1387), [`9111bd8`](https://github.com/canvas-commons/canvas-commons/commit/9111bd86f9c73a0b126e20be3496004b23dafd1f), [`847d58c`](https://github.com/canvas-commons/canvas-commons/commit/847d58cd38c022b13b07d03dd474cdec5d42fd2c), [`a1b99ed`](https://github.com/canvas-commons/canvas-commons/commit/a1b99ed4bd63e043a5e49a4371ec0320235aedc3)]:
+  - @canvas-commons/core@0.5.0
+
 ## 0.4.0
 
 ### Minor Changes

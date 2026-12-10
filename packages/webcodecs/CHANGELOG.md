@@ -1,5 +1,15 @@
 # @canvas-commons/webcodecs
 
+## 0.5.0
+
+### Patch Changes
+
+- [#271](https://github.com/canvas-commons/canvas-commons/pull/271) [`a8790ae`](https://github.com/canvas-commons/canvas-commons/commit/a8790ae2e7d958b90323ee794fe7f2a1552008dd) Thanks [@hhenrichsen](https://github.com/hhenrichsen)! - Leave the exporter client out of a production build of a project. A built
+  project with the WebCodecs plugin no longer includes `mediabunny`.
+- Updated dependencies [[`a1b99ed`](https://github.com/canvas-commons/canvas-commons/commit/a1b99ed4bd63e043a5e49a4371ec0320235aedc3), [`84d8766`](https://github.com/canvas-commons/canvas-commons/commit/84d876600a774547d5bf4765f1909a3c15e2b0fa), [`84d8766`](https://github.com/canvas-commons/canvas-commons/commit/84d876600a774547d5bf4765f1909a3c15e2b0fa), [`f98d448`](https://github.com/canvas-commons/canvas-commons/commit/f98d448e10be2ad2f4f9187852b83a51f14b141f), [`f241ef3`](https://github.com/canvas-commons/canvas-commons/commit/f241ef36811db7c6da3c0e645934097397c63158), [`52f97b5`](https://github.com/canvas-commons/canvas-commons/commit/52f97b580cf0e388fc5dc68d2defdc15f86a1387), [`9111bd8`](https://github.com/canvas-commons/canvas-commons/commit/9111bd86f9c73a0b126e20be3496004b23dafd1f), [`847d58c`](https://github.com/canvas-commons/canvas-commons/commit/847d58cd38c022b13b07d03dd474cdec5d42fd2c), [`a1b99ed`](https://github.com/canvas-commons/canvas-commons/commit/a1b99ed4bd63e043a5e49a4371ec0320235aedc3), [`12b088f`](https://github.com/canvas-commons/canvas-commons/commit/12b088f049f46c2efe93a3d31eb1360703dc8643)]:
+  - @canvas-commons/core@0.5.0
+  - @canvas-commons/vite-plugin@0.5.0
+
 ## 0.4.0
 
 ### Minor Changes

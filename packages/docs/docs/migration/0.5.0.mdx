@@ -121,3 +121,131 @@ yield* inset(40, 1);
 | --------------------------------------------- | ----------------------- |
 | `size`                                        | Blends the drawn offset |
 | `width`, `height`, `padding`, `margin`, `gap` | Ignored                 |
+| `Code.code`, `Code.selection`                 | Ignored                 |
+
+### `Code` edits end in the target code
+
+0.4.0: `parsed()` and the range lookups, such as `findAllRanges`, read the code
+that is drawn in the middle of an edit. 0.5.0: they read the code the edit ends
+with. A range found during an edit applies to the target code. To find a range
+in the code before an edit, look it up before the edit starts:
+
+```ts
+// 0.4.0
+yield * code().code('const title = 1;', 1);
+const range = code().findFirstRange('name'); // read mid-edit
+// 0.5.0
+const range = code().findFirstRange('name');
+yield * code().code('const title = 1;', 1);
+```
+
+`CodeCursor` and `extractRange` are removed. To change a range, give it to
+`replace`, `insert` or `remove`:
+
+```ts
+// 0.4.0
+const [fragments, index] = extractRange(range, tags);
+// 0.5.0
+yield * code().code.replace(range, 'new code', 0.6);
+```
+
+A `CodeScope` you build by hand draws the `after` side of each fragment, and its
+`progress` is not read. To animate the change, start with the old code and run
+an edit:
+
+```tsx
+// 0.4.0
+const progress = createSignal(0);
+<Code code={{progress, fragments: ['let x = ', replace('old', 'new'), ';']}} />;
+yield * progress(1, 1);
+// 0.5.0
+<Code ref={code} code="let x = old;" />;
+yield * code().code.edit(1)`let x = ${replace('old', 'new')};`;
+```
+
+### `Code` draw hooks
+
+0.4.0: `DrawHooks.token` is required, and the default `drawHooks` holds one.
+0.5.0: `token` is optional, the default `drawHooks` is empty, and the hook gets
+the unit it draws as a sixth argument. A hook that wraps another must pass the
+unit on, and fall back to `DrawToken` when the other has no `token`:
+
+```ts
+// 0.4.0
+const {token} = code().drawHooks();
+token(ctx, text, position, color, selection);
+// 0.5.0
+const token = code().drawHooks().token ?? DrawToken;
+token(ctx, text, position, color, selection, unit);
+```
+
+### `Code` highlighter cache and drawing info
+
+0.4.0: `Code.highlighterCache()` returns `{before, after}`, one cache for each
+end of an edit. 0.5.0: it returns one cache, for the code the edit ends with:
+
+```ts
+// 0.4.0
+const cache = code().highlighterCache()?.after;
+// 0.5.0
+const cache = code().highlighterCache();
+```
+
+A subclass that reads the protected `drawingInfo()` finds the code an edit
+removed in `ghosts`, not in `fragments`. Each `CodeFragmentDrawingInfo` has
+three more required fields: `scale`, `reveal` and `unit`.
+
+### `Code` selection tween
+
+0.4.0: the `Code.oldSelection` field and the `Code.selectionProgress` signal
+hold the state of a selection tween. 0.5.0: both are removed. `selection` holds
+the target, and a cancelled or overlapping `selection(value, duration)` tween
+leaves no half state, and a plain `selection(value)` during the tween ends it.
+The protected `tweenSelection` is removed. Read the old selection before the
+tween, and tween a signal of your own beside it for the progress:
+
+```ts
+// 0.4.0
+yield code().selection(lines(2), 1);
+const from = code().oldSelection;
+const progress = code().selectionProgress();
+// 0.5.0
+const from = code().selection();
+const progress = createSignal(0);
+yield * all(code().selection(lines(2), 1), progress(1, 1));
+```
+
+### `Code` signals outside a `Code` node
+
+0.4.0: `@codeSignal()` and `new CodeSignalContext(initial, owner)` read the
+highlighter of a `Code` owner. 0.5.0: `@codeSignal()` decorates a class with a
+`highlighter` signal and reads its `differ` signal when it has one, and the
+context takes both as arguments. Use `code.createSignal()` when the signal
+belongs to a `Code` node:
+
+```ts
+// 0.4.0
+const context = new CodeSignalContext('', code);
+// 0.5.0
+const context = new CodeSignalContext('', code, code.highlighter, code.differ);
+const signal = code.createSignal('');
+```
+
+### `Code` edits run in phases
+
+0.4.0: kept code glides over the whole edit while changed code fades out in the
+first half and in in the second, all on `easeInOutCubic` progress. 0.5.0:
+changed code fades out, kept code and the box slide, then new code fades in, and
+each phase has its own timing. Pass `phases` to an edit or to `transitions` to
+change them; see [Phases](/docs/code#phases).
+
+### Diffed `Code` edits move text
+
+0.4.0: text that a diffed tween removes in one place and inserts in another
+fades out and in. 0.5.0: it moves to its new place. To keep the fade, give a
+node or one edit the `ReplacingDiffer`:
+
+```tsx
+<Code differ={ReplacingDiffer} />;
+yield * code().code.edit(1, {differ: ReplacingDiffer})`f(b, a);`;
+```

@@ -38,6 +38,17 @@ pnpm --filter @canvas-commons/e2e test -t "quickstart > frame peak"
 Always rerun the full suite before committing snapshot changes — filtered runs
 won't catch knock-on regressions in other scenes.
 
+### The motion sweep
+
+`src/motion-invariants.test.ts` checks one case of each component by default.
+When you change motion code (content edits, tweens, layout transitions), run it
+on every case in `tests/scenes/motion-invariants/cases.tsx`:
+
+```bash
+pnpm e2e:sweep
+pnpm --filter @canvas-commons/e2e run test:docker "pnpm run e2e:sweep"
+```
+
 ### Regenerating snapshots for CI
 
 Canvas rendering is not pixel-identical across operating systems — fonts, GPU

@@ -61,6 +61,8 @@ export type OptimalBreakConstraints = {
   readonly vertical: ParagraphVerticalMetrics;
   /** True fits a line against its ink; see {@link LineBreakOptions.inkFit}. */
   readonly inkFit?: boolean;
+  /** Where the first lines end, in order; the pass plans the rest. */
+  readonly forcedLineEnds?: readonly ParagraphCursor[];
 };
 
 /** Pixels a line passes its band, then how well the lines that fit are spaced. */
@@ -600,12 +602,13 @@ function greedy(
     exclusions: constraints.exclusions ?? [],
     vertical: constraints.vertical,
     inkFit: constraints.inkFit,
+    forcedLineEnds: constraints.forcedLineEnds,
   };
   return breakParagraph(items, greedyConstraints);
 }
 
-/** The one line an empty hard-break chunk opens. */
-function placeEmptyChunk(
+/** The line `span` opens at `top`: an empty hard-break chunk, or a line a caller ends. */
+function placeLine(
   placer: ChunkPlacer,
   top: number,
   span: LineSpan,
@@ -682,14 +685,15 @@ export function breakParagraphOptimally(
   const bands =
     exclusions.length > 0 ? readParagraphBands(exclusions, base) : null;
   const glue = readGlueTotals(items);
+  const forced = constraints.forcedLineEnds ?? [];
   const planned: PlannedLine[] = [];
   let top = 0;
 
   for (const chunk of items.chunks) {
-    const start = chunkStart(items, chunk);
+    let start = chunkStart(items, chunk);
     const placer = chunkPlacer(items, constraints, chunk, bands, base);
     if (chunk.startSegmentIndex === chunk.endSegmentIndex) {
-      const line = placeEmptyChunk(
+      const line = placeLine(
         placer,
         top,
         {
@@ -704,9 +708,41 @@ export function breakParagraphOptimally(
     }
     // A chunk of markers alone opens no line, as the greedy walk has it.
     if (start.segmentIndex >= chunk.endSegmentIndex) continue;
+    let stops = lineStops(items, chunk);
+    for (
+      let end = forced[planned.length];
+      end &&
+      end.segmentIndex <= chunk.consumedEndSegmentIndex &&
+      before(start, end);
+      end = forced[planned.length]
+    ) {
+      const line = placeLine(placer, top, {start, end}, chunk);
+      planned.push(line);
+      top = line.top + line.height;
+      const stop = stops.find(
+        one =>
+          one.end.segmentIndex === end.segmentIndex &&
+          one.end.graphemeIndex === end.graphemeIndex,
+      );
+      start =
+        stop?.next ??
+        (end.graphemeIndex > 0
+          ? end
+          : {
+              segmentIndex: skipWrappedWhiteSpace(
+                items,
+                end.segmentIndex,
+                chunk.endSegmentIndex,
+              ),
+              graphemeIndex: 0,
+            });
+      const from = start;
+      stops = stops.filter(one => before(from, one.end));
+    }
+    if (start.segmentIndex >= chunk.endSegmentIndex) continue;
     const plan = planChunk(
       items,
-      lineStops(items, chunk),
+      stops,
       constraints,
       start,
       glue,

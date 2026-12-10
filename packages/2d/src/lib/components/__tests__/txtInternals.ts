@@ -4,6 +4,11 @@ import {Txt} from '../Txt';
 // The members read here are private so they stay out of the published types;
 // element access reaches them with their types intact.
 
+/** The leaves of a root's text, in reading order. */
+export function textLeavesOf(txt: Txt) {
+  return txt['textLeaves']();
+}
+
 /** The prepared paragraph of the current state. */
 export function paragraphOf(txt: Txt) {
   return txt['paragraph']();

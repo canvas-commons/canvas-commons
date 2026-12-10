@@ -1,0 +1,275 @@
+---
+sidebar_position: 7
+slug: /txt
+---
+
+# Txt
+
+The `Txt` node draws text. Its `text` signal holds the text the node ends with.
+Besides the usual signal methods, it has helpers that edit the text and animate
+the change. An edit changes the text at once and animates each word from where
+it is drawn. An edit that starts during another one starts where the words are
+drawn. On a `textPath`, edits animate along the path.
+
+## Editing text
+
+The `edit` method takes the duration and returns a tagged template. Write the
+whole text in the template. The helpers `replace(before, after)`, `insert(text)`
+and `remove(text)` mark the changes. Text outside them stays where it is.
+
+```tsx editor
+import {Txt, makeScene2D, insert, remove, replace} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(<Txt ref={txt} fill="white" text="Hello old world" />);
+
+  yield* waitFor(0.5);
+  yield* txt().text.edit(
+    1,
+  )`Hello ${remove('old ')}${replace('world', 'there')}${insert('!')}`;
+  yield* waitFor(0.5);
+});
+```
+
+## Tweening the whole text
+
+`text(value, duration)` types the new text over the old one, as `textLerp` does.
+Each line typed so far keeps the breaks it ends with, and the line being typed
+wraps as it grows. A custom interpolation function writes the interpolated
+string on each frame instead.
+
+```tsx editor
+import {Rect, Txt, makeScene2D} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(
+    <Rect layout width={480} padding={20} fill="#242424">
+      <Txt ref={txt} textWrap fill="white" text="Hello world" />
+    </Rect>,
+  );
+
+  yield* txt().text('Goodbye cruel world, and hello to the next one', 2);
+  yield* waitFor(0.5);
+});
+```
+
+## Editing by offset
+
+The other helpers take offsets into the text:
+
+- `insert(offset, text, duration)` adds text at an offset.
+- `replace([from, to], text, duration)` replaces a range.
+- `remove([from, to], duration)` removes a range.
+- `append(text, duration)` and `prepend(text, duration)` add text at the end or
+  at the start.
+
+Without a duration, a helper changes the text at once and returns the node.
+
+```tsx editor
+import {Txt, makeScene2D} from '@canvas-commons/2d';
+import {all, createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(<Txt ref={txt} fill="white" text="world" />);
+
+  yield* waitFor(0.5);
+  yield* all(txt().text.prepend('Hello ', 1), txt().text.append('!', 1));
+  yield* txt().text.replace([6, 11], 'there', 1);
+  yield* waitFor(0.5);
+});
+```
+
+## Reading an edit
+
+Like [`Code`](/docs/code#edit), an edit returns `leaving`, `arriving`, `moving`
+and `progress()`. The ranges are offsets into the text of the node that was
+edited.
+
+```tsx
+makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(<Txt ref={txt} fill="white" text="Hello world" />);
+
+  const edit = txt().text.replace([6, 11], 'there', 1);
+  const [from, to] = edit.arriving[0];
+  view.add(
+    <Txt
+      fill="white"
+      y={80}
+      opacity={edit.progress}
+      text={txt().text().substring(from, to)}
+    />,
+  );
+  yield* edit;
+});
+```
+
+## Transitions
+
+The `transitions` property of a `Txt` node changes how its edits look. It takes
+the hooks `incoming`, `outgoing`, `move`, `morph` and `layout`, which override
+`Txt.defaultTransitions`. `layout` returns `'typed'` to lay out only the text
+typed so far, or `'posed'` to lay out the final text. An edit can pass its own
+transitions, and they override both: as the last argument, or as the options of
+`text.edit(duration, options)`. Each hook also gets the unit, a word of the
+text: its `role` in the edit, and its span `before` and `after` it.
+`pose.position` is in pixels. A word that an edit only reorders, such as `hello`
+when "hello world" becomes "world hello", has the role `moving` and travels to
+its new place. Give the node `differ: ReplacingDiffer` to fade it instead, as on
+`Code`, or pass it to one edit that diffs: `text.edit(duration, {differ})`.
+`text(value, duration)` overwrites the whole text without a diff, and types it
+unless the node has `transitions`. `Txt.defaultTweenTransitions` sets that look
+for every node.
+
+```tsx editor
+import {Txt, makeScene2D} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(
+    <Txt
+      ref={txt}
+      fill="white"
+      text="Slide in"
+      transitions={{
+        incoming: (pose, progress) => ({
+          ...pose,
+          position: pose.position.addY(20 * (1 - progress)),
+          opacity: pose.opacity * progress,
+        }),
+      }}
+    />,
+  );
+
+  yield* waitFor(0.5);
+  yield* txt().text.append(' from below', 1);
+  yield* waitFor(0.5);
+});
+```
+
+### Looks
+
+Four ready-made sets of transitions cover the common looks. By default an edit
+that only appends text glides the kept text to its place and then types the new
+text, and any other edit fades. Edits run in phases, as on
+[`Code`](/docs/code#phases).
+
+- `SnapTransitions` puts the text in its final place on the first frame.
+- `FadeTransitions` fades old text out, glides kept text along its line, then
+  fades new text in. A kept word that changes line fades out and in, and so does
+  a moved word that would pass text that stays on its line, unless `travels`
+  returns `true` for it, as on [`Code`](/docs/code).
+- `WipeTransitions` moves as `FadeTransitions` and wipes text out and in.
+- `TypedTransitions` erases old text and types new text. A line that is typed
+  keeps the breaks it ends with. `typedTransitions({unit: 'word'})` types whole
+  words, and `typedTransitions({from: 'change'})` starts typing at the change
+  once kept text has moved.
+
+Each hook sets the `opacity`, `position` or `reveal` of a pose. `reveal` is the
+range of a unit's characters that is drawn, from `[0, 1]` for all of them.
+
+Snap an insert:
+
+```tsx editor
+import {SnapTransitions, Txt, makeScene2D} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(<Txt ref={txt} fill="white" text="Hello world" />);
+
+  yield* waitFor(0.5);
+  yield* txt().text.insert(6, 'brave new ', 1, SnapTransitions);
+  yield* waitFor(0.5);
+});
+```
+
+Fade an append:
+
+```tsx editor
+import {FadeTransitions, Txt, makeScene2D} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(<Txt ref={txt} fill="white" text="Hello" />);
+
+  yield* waitFor(0.5);
+  yield* txt().text.append(' world', 1, FadeTransitions);
+  yield* waitFor(0.5);
+});
+```
+
+Wipe a replaced word:
+
+```tsx editor
+import {Txt, WipeTransitions, makeScene2D} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(
+    <Txt
+      ref={txt}
+      fill="white"
+      text="Hello world"
+      transitions={WipeTransitions}
+    />,
+  );
+
+  yield* waitFor(0.5);
+  yield* txt().text.replace([6, 11], 'there', 1);
+  yield* waitFor(0.5);
+});
+```
+
+Type an insert word by word:
+
+```tsx editor
+import {Txt, makeScene2D, typedTransitions} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(<Txt ref={txt} fill="white" text="Hello world" />);
+
+  yield* waitFor(0.5);
+  yield* txt().text.insert(
+    6,
+    'brave new ',
+    1,
+    typedTransitions({unit: 'word'}),
+  );
+  yield* waitFor(0.5);
+});
+```
+
+A whole-text tween replaces the text from the first word that changes. Give the
+node `FadeTransitions` to fade that part instead of typing it:
+
+```tsx editor
+import {FadeTransitions, Txt, makeScene2D} from '@canvas-commons/2d';
+import {createRef, waitFor} from '@canvas-commons/core';
+
+export default makeScene2D(function* (view) {
+  const txt = createRef<Txt>();
+  view.add(
+    <Txt
+      ref={txt}
+      fill="white"
+      text="Hello old world"
+      transitions={FadeTransitions}
+    />,
+  );
+
+  yield* waitFor(0.5);
+  yield* txt().text('Hello new world', 1);
+  yield* waitFor(0.5);
+});
+```

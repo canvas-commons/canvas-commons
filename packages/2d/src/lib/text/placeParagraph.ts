@@ -174,6 +174,8 @@ export type PlaceOptions = {
   readonly blockWidth: number;
   readonly blockHeight: number;
   readonly measurer: AdvanceMeasurer;
+  /** Count the whitespace before a hard break or the paragraph end. */
+  readonly keepEndSpaces?: boolean;
 };
 
 /** Where a paint call puts its pen, and what it paints. */
@@ -607,7 +609,7 @@ export function placeParagraph(
     factor === 0 ? 0 : (options.blockHeight - broken.height) * factor;
   const baseLevel: ParagraphLevel = options.direction === 'rtl' ? 1 : 0;
   const measured = new PieceMeasurements(items, options);
-  const drafts = broken.lines.map(line => {
+  const drafts = broken.lines.map((line, index) => {
     const walked = walkPreparedLinePieces(
       items,
       line.start,
@@ -619,12 +621,15 @@ export function placeParagraph(
     for (let p = suffixStart; p < walked.pieces.length; p++) {
       hanging += walked.pieces[p].leading + walked.pieces[p].advance;
     }
+    const keeps =
+      options.keepEndSpaces === true &&
+      (line.endsOnHardBreak || index === broken.lines.length - 1);
     return {
       line,
       pieces: walked.pieces,
       trailing: walked.trailing,
-      suffixStart,
-      ink: line.width - walked.trailing - hanging,
+      suffixStart: keeps ? walked.pieces.length : suffixStart,
+      ink: line.width - walked.trailing - (keeps ? 0 : hanging),
     };
   });
 

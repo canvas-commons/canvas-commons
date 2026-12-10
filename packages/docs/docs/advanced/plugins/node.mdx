@@ -83,8 +83,8 @@ export default defineConfig({
 ```
 
 With `loadIn: 'editor'`, the plugin loads in the editor and renderer.
-`'project'` also bundles the plugin into built projects. If you need both, write
-two plugins:
+`'project'` also bundles the plugin into built projects, which call only its
+`settings`, `project` and `player` hooks. If you need both, write two plugins:
 
 ```ts title="myVitePlugin.ts"
 import {Plugin, PLUGIN_OPTIONS} from '@canvas-commons/vite-plugin';

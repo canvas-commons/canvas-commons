@@ -198,6 +198,7 @@ class CanvasCommonsPlayer extends HTMLElement {
 
     this.defaultSettings = project.meta.getFullRenderingSettings();
     const player = new Player(project);
+    project.plugins.forEach(plugin => plugin.player?.(player));
     player.setVariables(this.variables);
 
     this.finished = false;

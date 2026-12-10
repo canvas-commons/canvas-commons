@@ -23,6 +23,7 @@ import {
   Vector2Signal,
   all,
   clamp,
+  clampRemap,
   createSignal,
   easeInOutCubic,
   isReactive,
@@ -412,7 +413,16 @@ export class Node implements Promisable<Node> {
 
   @computed()
   public absoluteOpacity(): number {
-    return (this.parent()?.absoluteOpacity() ?? 1) * this.opacity();
+    return this.inheritedOpacity() * this.opacity();
+  }
+
+  /** The drawn opacity of the parents, with the fade of a flight. @internal */
+  public inheritedOpacity(): number {
+    const parent = this.parent()?.absoluteOpacity() ?? 1;
+    const flight = this.view2D?.flights.get(this);
+    return flight
+      ? clampRemap(0, 1, flight.opacity, parent, flight.progress())
+      : parent;
   }
 
   @filtersSignal()
@@ -1079,15 +1089,26 @@ export class Node implements Promisable<Node> {
       return;
     }
     const view = newParent.view();
-    const opacity = this.parent()?.absoluteOpacity() ?? 1;
+    const opacity = this.inheritedOpacity();
+    const previous = view.flights.get(this)?.progress;
     const motion = view.offsetLayout(
       [
         this,
         ...this.findAll(() => true),
         ...(this.parent()?.flexTree() ?? []),
         ...newParent.flexTree(),
+        ...view.boxOffsets
+          .keys()
+          .filter(node =>
+            view.boxOffsets
+              .entries(node)
+              .some(offset => offset.progress === previous),
+          ),
       ],
-      () => newParent.insert(this, index),
+      () => {
+        if (previous) view.boxOffsets.release(previous);
+        newParent.insert(this, index);
+      },
       interpolation,
     );
     const flight = {opacity, progress: motion.progress};
@@ -1827,7 +1848,7 @@ export class Node implements Promisable<Node> {
    * @param context - The context to draw with.
    */
   public render(context: CanvasRenderingContext2D) {
-    if (this.absoluteOpacity() <= 0) {
+    if (this.opacity() <= 0) {
       return;
     }
 

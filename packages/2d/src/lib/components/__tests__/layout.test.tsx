@@ -1,18 +1,23 @@
 import {
+  DEFAULT,
   Vector2,
   createRef,
+  easeOutBack,
   linear,
   useLogger,
   waitFor,
 } from '@canvas-commons/core';
-import {afterEach, describe, expect, it, vi} from 'vitest';
+import {afterAll, afterEach, beforeAll, describe, expect, it, vi} from 'vitest';
 import {useScene2D} from '../../scenes';
 import {Layout} from '../Layout';
+import {Node} from '../Node';
 import {Rect} from '../Rect';
 import {Txt} from '../Txt';
+import {View2D} from '../View2D';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
 import {mockTextContext} from './mockTextContext';
+import {recordingTextContext} from './recordingTextContext';
 
 describe('Layout (yoga)', () => {
   mockScene2D();
@@ -529,6 +534,18 @@ describe('Layout', () => {
     });
   });
 
+  it(
+    'tweens an origin to DEFAULT as the zero point',
+    generatorTest(function* (view) {
+      const rect = new Rect({x: 300, size: 100});
+      view.add(rect);
+
+      yield* rect.middle(DEFAULT, 1);
+
+      expect(rect.middle()).toEqual(Vector2.zero);
+    }),
+  );
+
   describe('layoutSelf / layoutChildren split', () => {
     it('defaults both to null so the legacy `layout` is the source of truth', () => {
       const layout = (<Layout layout />) as Layout;
@@ -724,6 +741,22 @@ describe('Layout', () => {
         expect(label().size().x).toBeCloseTo(card().size().x / 4);
       }),
     );
+
+    it(
+      'ends a shorter return flight where the node rests',
+      generatorTest(function* (view) {
+        const card = new Rect({size: 100});
+        const panel = new Node({x: 400});
+        view.add([card, panel]);
+        const rest = card.localToWorld().e;
+
+        yield card.transitionTo(panel, 2, linear);
+        yield* waitFor(0.5);
+        yield* card.transitionTo(view, 0.25, linear);
+
+        expect(card.localToWorld().e).toBeCloseTo(rest);
+      }),
+    );
   });
 });
 
@@ -743,6 +776,20 @@ describe('a layout tween taken over one property at a time', () => {
       box.height(500);
 
       expect(view.boxOffsets.size()).toBe(0);
+    }),
+  );
+
+  it(
+    'takes over the size an editLayout changed',
+    generatorTest(function* (view) {
+      const box = new Rect({layout: true, width: 100, height: 100});
+      view.add(box);
+      yield box.editLayout(2, node => node.width(500), linear);
+      yield* waitFor(0.25);
+
+      yield* box.width(100, 0.25, linear);
+
+      expect(box.size().x).toBeCloseTo(100);
     }),
   );
 
@@ -822,4 +869,96 @@ describe('a size read during its own layout', () => {
       }),
     );
   });
+});
+
+class AlphaProbe extends Node {
+  public readonly alphas: number[] = [];
+
+  protected override draw(context: CanvasRenderingContext2D) {
+    this.alphas.push(context.globalAlpha);
+  }
+}
+
+/** The alpha `view` draws `probe` with, or `undefined` if it skips it. */
+function drawnAlpha(view: View2D, probe: AlphaProbe): number | undefined {
+  const drawn = probe.alphas.length;
+  view.render(recordingTextContext().context);
+  return probe.alphas[drawn];
+}
+
+describe('the opacity of a node in flight', () => {
+  mockScene2D();
+  let original: typeof HTMLCanvasElement.prototype.getContext;
+  beforeAll(() => {
+    original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (
+      this: HTMLCanvasElement,
+      kind: string,
+    ) {
+      return kind === '2d'
+        ? Object.assign(recordingTextContext().context, {canvas: this})
+        : null;
+    } as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  afterAll(() => {
+    HTMLCanvasElement.prototype.getContext = original;
+  });
+
+  it(
+    'fades a node and its children out as it flies under a hidden ancestor',
+    generatorTest(function* (view) {
+      const card = createRef<Node>();
+      const target = createRef<Node>();
+      const probe = new AlphaProbe({});
+      view.add(<Node ref={card}>{probe}</Node>);
+      view.add(
+        <Node opacity={0}>
+          <Node ref={target} />
+        </Node>,
+      );
+
+      yield card().transitionTo(target(), 1, linear);
+      yield* waitFor(0.5);
+
+      expect(drawnAlpha(view, probe)).toBeCloseTo(0.5, 1);
+    }),
+  );
+
+  it(
+    'keeps the drawn opacity in range under an easing that overshoots',
+    generatorTest(function* (view) {
+      const card = createRef<Node>();
+      const target = createRef<Node>();
+      const probe = new AlphaProbe({});
+      view.add(<Node ref={card}>{probe}</Node>);
+      view.add(<Node ref={target} opacity={0} />);
+
+      yield card().transitionTo(target(), 1, easeOutBack);
+      yield* waitFor(0.5);
+
+      expect(drawnAlpha(view, probe)).toBeCloseTo(0, 5);
+    }),
+  );
+
+  it(
+    'keeps the drawn opacity when a second flight starts during the first',
+    generatorTest(function* (view) {
+      const card = createRef<Node>();
+      const faint = createRef<Node>();
+      const solid = createRef<Node>();
+      const probe = new AlphaProbe({});
+      view.add(<Node ref={card}>{probe}</Node>);
+      view.add(<Node ref={faint} opacity={0.5} />);
+      view.add(<Node ref={solid} />);
+
+      yield card().transitionTo(faint(), 1, linear);
+      yield* waitFor(0.5);
+      const before = drawnAlpha(view, probe);
+      yield card().transitionTo(solid(), 1, linear);
+      yield;
+
+      expect(before).toBeCloseTo(0.75, 1);
+      expect(drawnAlpha(view, probe)).toBeCloseTo(0.75, 1);
+    }),
+  );
 });

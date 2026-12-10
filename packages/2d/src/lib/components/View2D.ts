@@ -3,7 +3,6 @@ import {
   SimpleSignal,
   createMotionStack,
   createSignalMap,
-  map,
 } from '@canvas-commons/core';
 import {computed, initial, signal} from '../decorators';
 import {nodeName} from '../decorators/nodeName';
@@ -88,9 +87,8 @@ export class View2D extends Rect {
   protected override draw(context: CanvasRenderingContext2D) {
     super.draw(context);
     for (const node of this.flights.keys()) {
-      const flight = this.flights.get(node);
       const parent = node.parent();
-      if (!flight || !parent) {
+      if (!parent || !node.findAncestor(ancestor => ancestor === this)) {
         continue;
       }
       const matrix = this.worldToLocal().multiply(parent.localToWorld());
@@ -103,9 +101,7 @@ export class View2D extends Rect {
         matrix.e,
         matrix.f,
       );
-      context.globalAlpha *=
-        map(flight.opacity, parent.absoluteOpacity(), flight.progress()) /
-        this.opacity();
+      context.globalAlpha *= node.inheritedOpacity() / this.opacity();
       node.render(context);
       context.restore();
     }

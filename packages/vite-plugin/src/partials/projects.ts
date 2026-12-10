@@ -1,4 +1,5 @@
 import path from 'path';
+import {inspect} from 'util';
 import {Plugin, ResolvedConfig} from 'vite';
 import {
   Plugin as CanvasCommonsPlugin,
@@ -24,11 +25,16 @@ async function serializeRuntimeConfig(options: PluginOptions) {
     : JSON.stringify(runtimeConfig);
 }
 
-function missingLoadInWarning(plugin: CanvasCommonsPlugin) {
+function invalidLoadInWarning(plugin: CanvasCommonsPlugin) {
+  const {loadIn} = plugin[PLUGIN_OPTIONS];
+  const problem =
+    loadIn === undefined
+      ? 'does not set `loadIn`'
+      : `sets \`loadIn\` to ${inspect(loadIn)}`;
   return (
-    `The Vite plugin "${plugin.name}" does not set \`loadIn\`, so its ` +
-    `\`entryPoint\` was left out of this build. Set \`loadIn: 'editor'\` ` +
-    `to keep it out, or \`loadIn: 'project'\` to include it.`
+    `The Vite plugin "${plugin.name}" ${problem}, so its \`entryPoint\` ` +
+    `is left out of built projects. Set \`loadIn: 'editor'\` to keep it ` +
+    `out, or \`loadIn: 'project'\` to include it.`
   );
 }
 
@@ -49,13 +55,13 @@ export function projectsPlugin({
     },
 
     buildStart() {
-      if (runsInEditor) {
-        return;
-      }
       for (const plugin of plugins) {
         const {entryPoint, loadIn} = plugin[PLUGIN_OPTIONS];
-        if (entryPoint && loadIn === undefined) {
-          config.logger.warn(missingLoadInWarning(plugin));
+        if (!entryPoint || loadIn === 'editor' || loadIn === 'project') {
+          continue;
+        }
+        if (loadIn !== undefined || !runsInEditor) {
+          config.logger.warn(invalidLoadInWarning(plugin));
         }
       }
     },

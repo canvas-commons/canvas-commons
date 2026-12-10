@@ -4,13 +4,17 @@ import {fileURLToPath} from 'url';
 import {afterAll, beforeAll, describe, expect, test} from 'vitest';
 import {newPage} from './app';
 
-const ProjectPath = path
-  .resolve(
-    fileURLToPath(new URL('.', import.meta.url)),
-    '../tests/projects/quickstart.ts',
-  )
-  .split(path.sep)
-  .join('/');
+function projectPath(name: string) {
+  return path
+    .resolve(
+      fileURLToPath(new URL('.', import.meta.url)),
+      `../tests/projects/${name}.ts`,
+    )
+    .split(path.sep)
+    .join('/');
+}
+
+const ProjectPath = projectPath('quickstart');
 
 describe('Player', () => {
   let page: Page;
@@ -233,6 +237,28 @@ describe('Player', () => {
     } finally {
       await page.evaluate(() =>
         document.getElementById('clicked-player')?.remove(),
+      );
+    }
+  });
+
+  test('calls the player hook of a project plugin', async () => {
+    await page.evaluate(
+      src => {
+        const player = document.createElement('canvas-commons-player');
+        player.id = 'plugin-player';
+        player.setAttribute('src', src);
+        document.body.append(player);
+      },
+      `/@fs/${projectPath('player-hook')}?project`,
+    );
+
+    try {
+      await page.waitForFunction(
+        () => document.body.dataset.playerHook === 'called',
+      );
+    } finally {
+      await page.evaluate(() =>
+        document.getElementById('plugin-player')?.remove(),
       );
     }
   });

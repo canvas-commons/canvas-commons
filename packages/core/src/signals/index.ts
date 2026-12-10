@@ -16,6 +16,7 @@ export * from './createSignalMap';
 export * from './DeferredEffectContext';
 export * from './DependencyContext';
 export * from './EffectContext';
+export * from './heldMotion';
 export * from './SignalContext';
 export * from './symbols';
 export * from './types';

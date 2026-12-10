@@ -1,6 +1,7 @@
 import {
   CompoundSignalContext,
   SignalContext,
+  capitalize,
   deepLerp,
   map,
   modify,
@@ -61,16 +62,20 @@ export function compound<
 
       const initial = meta.default;
       const parser = meta.parser.bind(instance);
+      const leafMotion = instance[`motion${capitalize(<string>key)}`];
       const signalContext = new klass(
-        meta.compoundEntries.map(([key, property]) => {
+        meta.compoundEntries.map(([entry, property]) => {
           const signal = new SignalContext(
-            modify(initial, value => parser(value)[key]),
+            modify(initial, value => parser(value)[entry]),
             <any>map,
             instance,
             undefined,
-            makeSignalExtensions(undefined, instance, property),
+            {
+              motion: leafMotion?.call(instance, entry),
+              ...makeSignalExtensions(undefined, instance, property),
+            },
           ).toSignal();
-          return [key as TKeys, signal];
+          return [entry as TKeys, signal];
         }),
         parser,
         initial,

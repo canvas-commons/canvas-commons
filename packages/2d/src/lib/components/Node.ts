@@ -23,6 +23,7 @@ import {
   Vector2Signal,
   all,
   clamp,
+  clampRemap,
   createSignal,
   easeInOutCubic,
   isReactive,
@@ -67,12 +68,14 @@ import {
 import type {Scene2D} from '../scenes/Scene2D';
 import {useScene2D} from '../scenes/useScene2D';
 import {drawLine} from '../utils';
+import type {Layout} from './Layout';
 import {
-  affectedLayouts,
-  invertPositions,
-  playInverted,
-  snapshotPositions,
-} from '../utils/layoutFlip';
+  BoxOffset,
+  FlexPlacement,
+  NoDelta,
+  offsetBy,
+  offsetTurn,
+} from './layoutMotion';
 import type {ComponentChild, ComponentChildren, NodeConstructor} from './types';
 import type {View2D} from './View2D';
 
@@ -410,7 +413,16 @@ export class Node implements Promisable<Node> {
 
   @computed()
   public absoluteOpacity(): number {
-    return (this.parent()?.absoluteOpacity() ?? 1) * this.opacity();
+    return this.inheritedOpacity() * this.opacity();
+  }
+
+  /** The drawn opacity of the parents, with the fade of a flight. @internal */
+  public inheritedOpacity(): number {
+    const parent = this.parent()?.absoluteOpacity() ?? 1;
+    const flight = this.view2D?.flights.get(this);
+    return flight
+      ? clampRemap(0, 1, flight.opacity, parent, flight.progress())
+      : parent;
   }
 
   @filtersSignal()
@@ -515,9 +527,10 @@ export class Node implements Promisable<Node> {
 
   @computed()
   protected sortedChildren(): Node[] {
-    return [...this.children()].sort((a, b) =>
-      Math.sign(a.zIndex() - b.zIndex()),
-    );
+    const flying = this.view2D?.flights.keys() ?? [];
+    return this.children()
+      .filter(child => !flying.includes(child))
+      .sort((a, b) => Math.sign(a.zIndex() - b.zIndex()));
   }
 
   protected view2D: View2D;
@@ -625,10 +638,21 @@ export class Node implements Promisable<Node> {
    */
   @computed()
   public localToParent(): DOMMatrix {
+    return this.poseMatrix(this.view2D?.boxOffsets.get(this));
+  }
+
+  /** The matrix of the transform signals and of what is left of `offsets`. */
+  protected poseMatrix(offsets: readonly BoxOffset[] = []): DOMMatrix {
+    const move = offsetBy(Vector2.zero, offsets, 'move');
+    const {rotation, scale, shear} =
+      offsets.length > 0 ? offsetTurn(offsets) : NoDelta;
     const matrix = new DOMMatrix();
-    matrix.translateSelf(this.x(), this.y());
-    matrix.rotateSelf(0, 0, this.rotation());
-    matrix.scaleSelf(this.scale.x(), this.scale.y());
+    matrix.translateSelf(this.x() + move.x, this.y() + move.y);
+    matrix.rotateSelf(0, 0, this.rotation() + rotation);
+    matrix.scaleSelf(this.scale.x() * scale.x, this.scale.y() * scale.y);
+    if (shear !== 0) {
+      matrix.skewXSelf(Math.atan(shear) * (180 / Math.PI));
+    }
     matrix.skewXSelf(this.skew.x());
     matrix.skewYSelf(this.skew.y());
 
@@ -984,8 +1008,8 @@ export class Node implements Promisable<Node> {
    * Change the parent of this node while keeping the absolute transform.
    *
    * @remarks
-   * After performing this operation, the node will stay in the same place
-   * visually, but its parent will be changed.
+   * The node stays in the same place visually, unless the new parent places it
+   * with layout. To move a node into a layout, use {@link transitionTo}.
    *
    * @param newParent - The new parent of this node.
    */
@@ -1001,9 +1025,43 @@ export class Node implements Promisable<Node> {
     return this;
   }
 
+  /** Whether this node is placed by its own position rather than by a flex parent. */
+  public isLayoutRoot(): boolean {
+    return true;
+  }
+
+  /** The flex tree this node is in. @internal */
+  public flexTree(): Node[] {
+    return this.parent()?.flexTree() ?? [];
+  }
+
+  /** The first Layouts at or below this node, looking through plain nodes. @internal */
+  public outermostLayouts(): Layout[] {
+    return this.children().flatMap(child => child.outermostLayouts());
+  }
+
+  /** The children this node places with flex, or `null` when it places none. @internal */
+  public flexPlacement(): FlexPlacement | null {
+    return null;
+  }
+
+  /** The node whose space {@link motionBox} is in. @internal */
+  public motionParent(): Node | null {
+    return this.parent();
+  }
+
+  /** The box of this node that a layout transition offsets. @internal */
+  public motionBox(): BBox {
+    return new BBox(
+      offsetBy(this.position(), this.view().boxOffsets.get(this) ?? [], 'move'),
+      Vector2.zero,
+    );
+  }
+
   /**
-   * Move this node into a new parent while tweening its world position from
-   * the old slot to the new one. Old and new siblings reflow smoothly.
+   * Move this node into a new parent. The node goes from where it is drawn to
+   * where a plain insert puts it, above the scene, while the old and the new
+   * siblings reflow.
    *
    * @param newParent - The destination parent.
    * @param indexOrDuration - Slot index to insert at, or the duration when
@@ -1021,69 +1079,37 @@ export class Node implements Promisable<Node> {
     timing: TimingFunction = easeInOutCubic,
     interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
   ): ThreadGenerator {
-    let index: number;
-    let duration: number;
-    let actualTiming: TimingFunction;
-    if (typeof durationOrTiming === 'number') {
-      index = indexOrDuration;
-      duration = durationOrTiming;
-      actualTiming = timing;
-    } else {
-      index = Infinity;
-      duration = indexOrDuration;
-      actualTiming = durationOrTiming ?? timing;
-    }
+    const [index, duration, actualTiming] =
+      typeof durationOrTiming === 'number'
+        ? [indexOrDuration, durationOrTiming, timing]
+        : [Infinity, indexOrDuration, durationOrTiming ?? timing];
 
-    const oldParent = this.parent();
-    const startWorld = this.position.abs();
-
-    const siblings = (
-      oldParent
-        ? affectedLayouts(this, oldParent, newParent)
-        : affectedLayouts(this, newParent)
-    ).filter(n => n !== this);
-    const pre = snapshotPositions(siblings);
-
-    this.reparent(newParent);
-    if (Number.isFinite(index)) {
+    if (newParent.isSelfOrAncestor(this)) {
       newParent.insert(this, index);
+      return;
     }
-
-    const targetWorld = this.position.abs();
-    this.position.abs(startWorld);
-    const post = snapshotPositions(siblings);
-    const inverted = invertPositions(pre, post);
-
-    yield* all(
-      this.position.abs(targetWorld, duration, actualTiming, interpolation),
-      playInverted(inverted, duration, actualTiming, interpolation),
+    const view = newParent.view();
+    const opacity = this.inheritedOpacity();
+    const motion = view.offsetLayout(
+      [
+        this,
+        ...this.findAll(() => true),
+        ...(this.parent()?.flexTree() ?? []),
+        ...newParent.flexTree(),
+      ],
+      () => newParent.insert(this, index),
+      interpolation,
     );
-  }
+    const flight = {opacity, progress: motion.progress};
+    view.flights.set(this, flight);
 
-  /**
-   * Cross-fade this node into another by tweening its world position toward
-   * the other's and fading opacity. Unlike {@link transitionTo}, the source
-   * and destination are different nodes that briefly coexist.
-   */
-  @threadable()
-  public *morphTo(
-    other: Node,
-    duration: number,
-    timing: TimingFunction = easeInOutCubic,
-    interpolation: InterpolationFunction<Vector2> = Vector2.lerp,
-  ): ThreadGenerator {
-    const otherStartOpacity = other.opacity();
-    other.opacity(0);
-
-    const targetWorld = other.position.abs();
     try {
-      yield* all(
-        this.position.abs(targetWorld, duration, timing, interpolation),
-        this.opacity(0, duration, timing),
-        other.opacity(otherStartOpacity, duration, timing),
-      );
+      yield* motion.progress(1, duration, actualTiming);
     } finally {
-      this.remove();
+      motion.release();
+      if (view.flights.get(this) === flight) {
+        view.flights.delete(this);
+      }
     }
   }
 
@@ -1298,6 +1324,8 @@ export class Node implements Promisable<Node> {
       signal?.context.dispose();
     }
     disposeComputed(this);
+    this.view2D?.boxOffsets.delete(this);
+    this.view2D?.flights.delete(this);
     for (const child of this.realChildren) {
       child.dispose();
     }
@@ -1346,16 +1374,19 @@ export class Node implements Promisable<Node> {
    * @param customProps - Properties to override.
    */
   public snapshotClone(customProps: NodeState = {}): this {
-    const props = {
-      ...this.getState(),
-      ...customProps,
-    };
-
+    const props = {...this.getState(), ...customProps};
     if (this.children().length > 0) {
-      props.children ??= this.children().map(child => child.snapshotClone());
+      props.children ??= this.children().map(child =>
+        child.snapshotClone(child.nestedSnapshotState()),
+      );
     }
 
     return this.instantiate(props);
+  }
+
+  /** Get the properties a snapshot of the parent passes to the copy of this node. */
+  protected nestedSnapshotState(): NodeState {
+    return {};
   }
 
   /**
@@ -1364,6 +1395,11 @@ export class Node implements Promisable<Node> {
    * @remarks
    * A reactive copy has all its properties dynamically updated to match the
    * source node.
+   *
+   * Do not add a reactive copy to the layout that sizes its source: the copy
+   * reads the size of the source, and the layout needs the copy to size the
+   * source. This logs an error. Use {@link clone} or {@link snapshotClone} for
+   * a copy in the same layout, or add the reactive copy outside that layout.
    *
    * @param customProps - Properties to override.
    */
@@ -1453,7 +1489,8 @@ export class Node implements Promisable<Node> {
   }
 
   private untrackedParent(): Node | null {
-    return this.parent.context.raw() as Node | null;
+    const raw = this.parent.context.raw();
+    return typeof raw === 'function' ? null : (raw ?? null);
   }
 
   private isSelfOrAncestor(node: Node): boolean {
@@ -1800,7 +1837,7 @@ export class Node implements Promisable<Node> {
    * @param context - The context to draw with.
    */
   public render(context: CanvasRenderingContext2D) {
-    if (this.absoluteOpacity() <= 0) {
+    if (this.opacity() <= 0) {
       return;
     }
 

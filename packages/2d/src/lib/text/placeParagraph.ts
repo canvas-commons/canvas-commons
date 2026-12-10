@@ -643,7 +643,7 @@ export function placeParagraph(
     const draft = drafts[l];
     const {line, pieces} = draft;
     const right = Number.isFinite(line.segment.right)
-      ? line.segment.right
+      ? Math.min(line.segment.right, bounded)
       : Math.max(bounded, line.segment.left + draft.ink);
     const available = right - line.segment.left;
 

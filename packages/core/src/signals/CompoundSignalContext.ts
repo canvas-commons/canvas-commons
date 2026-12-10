@@ -2,8 +2,9 @@ import type {InterpolationFunction} from '../tweening/interpolationFunctions';
 import {map} from '../tweening/interpolationFunctions';
 import type {Signal} from './SignalContext';
 import {SignalContext} from './SignalContext';
+import {DEFAULT} from './symbols';
 import type {SignalExtensions, SignalValue} from './types';
-import {isReactive, modify} from './utils';
+import {isReactive, modify, unwrap} from './utils';
 
 export type CompoundSignal<
   TSetterValue,
@@ -84,19 +85,43 @@ export class CompoundSignalContext<
     );
   }
 
-  public override setter(value: SignalValue<TValue>): TOwner {
-    if (isReactive(value)) {
+  public override setter(value: SignalValue<TValue> | typeof DEFAULT): TOwner {
+    if (value === DEFAULT) {
+      for (const [, property] of this.signals) {
+        property.context.assign(DEFAULT);
+      }
+    } else if (isReactive(value)) {
       for (const [key, property] of this.signals) {
-        property(() => this.parser(value())[key]);
+        property.context.assign(() => this.parser(value())[key]);
       }
     } else {
       const parsed = this.parse(value);
       for (const [key, property] of this.signals) {
-        property(parsed[key]);
+        if (parsed[key] !== undefined) property.context.assign(parsed[key]);
       }
     }
 
     return this.owner;
+  }
+
+  protected override restingValue(
+    value: SignalValue<TSetterValue> | typeof DEFAULT,
+  ): SignalValue<TSetterValue> | typeof DEFAULT {
+    return value;
+  }
+
+  protected override defaultValue(): SignalValue<TSetterValue> {
+    return () =>
+      this.parse(
+        <TSetterValue>(
+          Object.fromEntries(
+            this.signals.map(([key, property]) => [
+              key,
+              unwrap(property.context.getInitial()),
+            ]),
+          )
+        ),
+      );
   }
 
   public override reset(): TOwner {

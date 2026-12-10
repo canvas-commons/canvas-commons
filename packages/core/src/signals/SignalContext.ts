@@ -8,6 +8,7 @@ import {tween} from '../tweening/tween';
 import {errorToLog} from '../utils/errorToLog';
 import {useLogger} from '../utils/useScene';
 import {DependencyContext} from './DependencyContext';
+import {runHeld} from './heldMotion';
 import {DEFAULT} from './symbols';
 import type {
   SignalExtensions,
@@ -110,6 +111,12 @@ export class SignalContext<
   }
 
   public set(value: SignalValue<TSetterValue> | typeof DEFAULT): TOwner {
+    this.extensions.motion?.releaseAll();
+    return this.assign(value);
+  }
+
+  /** Write `value` and leave the held motion of this signal running. */
+  public assign(value: SignalValue<TSetterValue> | typeof DEFAULT): TOwner {
     this.extensions.setter(value);
     return this.owner;
   }
@@ -161,8 +168,8 @@ export class SignalContext<
   protected override invoke(
     value?: SignalValue<TSetterValue> | typeof DEFAULT,
     duration?: number,
-    timingFunction: TimingFunction = easeInOutCubic,
-    interpolationFunction: InterpolationFunction<TValue> = this.interpolation,
+    timingFunction?: TimingFunction,
+    interpolationFunction?: InterpolationFunction<TValue>,
   ) {
     if (value === undefined) {
       return this.get();
@@ -177,8 +184,8 @@ export class SignalContext<
   }
 
   protected createQueue(
-    defaultTimingFunction: TimingFunction,
-    defaultInterpolationFunction: InterpolationFunction<TValue>,
+    defaultTimingFunction?: TimingFunction,
+    defaultInterpolationFunction?: InterpolationFunction<TValue>,
   ) {
     const initial = this.get();
     const queue: ThreadGenerator[] = [];
@@ -243,32 +250,59 @@ export class SignalContext<
     return task;
   }
 
+  /**
+   * Tween to `value`. A signal with a held motion writes `value` at once and
+   * draws the way to it.
+   */
   protected *tween(
     value: SignalValue<TSetterValue> | typeof DEFAULT,
     duration: number,
-    timingFunction: TimingFunction,
-    interpolationFunction: InterpolationFunction<TValue>,
+    timingFunction?: TimingFunction,
+    interpolationFunction?: InterpolationFunction<TValue>,
   ): ThreadGenerator {
-    if (value === DEFAULT) {
-      value = this.initial!;
-    }
-
     this.tweening = true;
     this.runningTweens++;
-    const token = ++this.latestTween;
     try {
-      yield* this.extensions.tweener(
-        value,
-        duration,
-        timingFunction,
-        interpolationFunction,
-      );
-      if (this.tweening && token === this.latestTween) {
-        this.set(value);
+      const {motion} = this.extensions;
+      if (motion) {
+        yield* runHeld(
+          motion,
+          () => this.assign(this.restingValue(value)),
+          duration,
+          timingFunction,
+          interpolationFunction,
+        );
+      } else {
+        const resolved = value === DEFAULT ? this.defaultValue() : value;
+        const token = ++this.latestTween;
+        yield* this.extensions.tweener(
+          resolved,
+          duration,
+          timingFunction ?? easeInOutCubic,
+          interpolationFunction ?? this.interpolation,
+        );
+        if (this.tweening && token === this.latestTween) {
+          this.set(this.restingValue(value));
+        }
       }
     } finally {
       this.tweening = --this.runningTweens > 0;
     }
+  }
+
+  /** The value a finished tween to `value` leaves in this signal. */
+  protected restingValue(
+    value: SignalValue<TSetterValue> | typeof DEFAULT,
+  ): SignalValue<TSetterValue> | typeof DEFAULT {
+    return value === DEFAULT ? this.defaultValue() : value;
+  }
+
+  /** The value `DEFAULT` stands for. */
+  protected defaultValue(): SignalValue<TSetterValue> {
+    if (this.initial === undefined) {
+      throw new Error('A signal without an initial value has no DEFAULT.');
+    }
+    return this.initial;
   }
 
   public *tweener(

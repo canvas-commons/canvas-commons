@@ -83,11 +83,13 @@ export async function renderFrame(
       await document.fonts.ready;
       const settings = window.commons.meta.getFullRenderingSettings();
       const fps = settings.fps;
+      // The renderer rounds seconds up to a frame, so `62 / 60` would land
+      // on frame 63; the middle of the frame cannot.
       await window.commons.renderer.render({
         ...settings,
         name: window.commons.project.name,
         resolutionScale,
-        range: [globalFrame / fps, (globalFrame + 1) / fps],
+        range: [(globalFrame - 0.5) / fps, (globalFrame + 0.5) / fps],
         exporter: {name: exporterId, options: exporterOptions},
       });
     },

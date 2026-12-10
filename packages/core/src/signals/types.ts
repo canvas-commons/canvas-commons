@@ -1,6 +1,7 @@
 import type {ThreadGenerator} from '../threading/ThreadGenerator';
 import type {InterpolationFunction} from '../tweening/interpolationFunctions';
 import type {TimingFunction} from '../tweening/timingFunctions';
+import type {HeldMotion} from './heldMotion';
 import type {DEFAULT} from './symbols';
 
 export type SignalValue<TValue> = TValue | (() => TValue);
@@ -70,4 +71,6 @@ export interface SignalExtensions<TSetterValue, TValue extends TSetterValue> {
     timingFunction?: TimingFunction,
     interpolationFunction?: InterpolationFunction<TValue>,
   ): ThreadGenerator;
+  /** Draws a tween as a held motion: the tween writes its target at once. */
+  motion?: HeldMotion<unknown, TValue>;
 }

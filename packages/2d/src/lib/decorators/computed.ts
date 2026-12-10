@@ -1,4 +1,4 @@
-import {Computed, createComputed} from '@canvas-commons/core';
+import {Computed, ComputedContext, createComputed} from '@canvas-commons/core';
 import {addInitializer} from './initializers';
 
 const COMPUTED = new WeakMap<object, Computed<unknown>[]>();
@@ -29,4 +29,10 @@ export function disposeComputed(instance: object) {
     computed.context.dispose();
   }
   COMPUTED.delete(instance);
+}
+
+/** Whether a method decorated with `@computed()` is calculating right now. */
+export function isComputing(method: object): boolean {
+  const context: unknown = Reflect.get(method, 'context');
+  return context instanceof ComputedContext && context.isCollecting();
 }

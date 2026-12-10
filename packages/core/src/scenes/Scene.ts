@@ -218,6 +218,13 @@ export interface Scene<T = unknown> {
   >;
 
   /**
+   * Triggered when a reset begins, while the nodes of the run it ends exist.
+   *
+   * @eventProperty
+   */
+  get onBeforeReset(): SubscribableEvent<void>;
+
+  /**
    * Triggered when the scene is reset.
    *
    * @eventProperty

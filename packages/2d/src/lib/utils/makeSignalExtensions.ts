@@ -23,6 +23,11 @@ export function makeSignalExtensions<TSetterValue, TValue extends TSetterValue>(
     if (tweener) {
       extensions.tweener = tweener.bind(owner);
     }
+
+    const motion = owner?.[`motion${capitalize(name)}`];
+    if (motion) {
+      extensions.motion = motion.call(owner);
+    }
   }
 
   return extensions;

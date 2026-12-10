@@ -5,6 +5,7 @@ import {useScene2D} from '../../scenes';
 import {Camera} from '../Camera';
 import {Node} from '../Node';
 import {Rect} from '../Rect';
+import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
 
 describe('Camera', () => {
@@ -70,4 +71,14 @@ describe('Camera', () => {
     expect(newScene.parent()).toBe(camera);
     expect(originalScene.parent()).toBe(null);
   });
+
+  it(
+    'resets the zoom over time',
+    generatorTest(function* (view) {
+      const camera = new Camera({zoom: 2});
+      view.add(camera);
+      yield* camera.reset(1);
+      expect(camera.zoom()).toBe(1);
+    }),
+  );
 });

@@ -4,7 +4,6 @@ import {
   Inspectable,
   InspectedAttributes,
   InspectedElement,
-  Scene,
   SceneRenderEvent,
   ThreadGeneratorFactory,
   Vector2,
@@ -57,7 +56,7 @@ export class Scene2D extends GeneratorScene<View2D> implements Inspectable {
     context.restore();
   }
 
-  public override reset(previousScene?: Scene): Promise<void> {
+  protected override clearRun() {
     for (const key of this.registeredNodes.keys()) {
       try {
         this.registeredNodes.get(key)!.dispose();
@@ -69,8 +68,6 @@ export class Scene2D extends GeneratorScene<View2D> implements Inspectable {
     this.registeredNodes = new Map<string, Node>();
     this.nodeCounters.clear();
     this.recreateView();
-
-    return super.reset(previousScene);
   }
 
   public inspectPosition(x: number, y: number): InspectedElement | null {

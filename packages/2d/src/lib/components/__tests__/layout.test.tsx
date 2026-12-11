@@ -60,6 +60,19 @@ describe('Layout (yoga)', () => {
       expect(child().size.y()).toBe(270);
     });
 
+    it('should keep a fractional root size when a later pass changes nothing', () => {
+      const view = useScene2D().getView();
+      const rect = (<Rect width={126.4} height={126.4} />) as Rect;
+      view.add(rect);
+
+      const first = rect.size();
+      view.fontSize(77);
+      const second = rect.size();
+
+      expect(first.x).toBeCloseTo(126.4);
+      expect(second).toEqual(first);
+    });
+
     it('should report View2D root size', () => {
       const view = useScene2D().getView();
       const size = view.size();

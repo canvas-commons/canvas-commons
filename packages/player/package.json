@@ -39,8 +39,8 @@
   "devDependencies": {
     "@canvas-commons/core": "workspace:^",
     "@types/node": "catalog:",
-    "sass": "^1.104.1",
-    "terser": "^5.51.2",
+    "sass": "^1.108.2",
+    "terser": "^5.51.4",
     "vite": "catalog:"
   }
 }

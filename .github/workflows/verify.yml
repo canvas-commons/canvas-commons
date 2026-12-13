@@ -188,7 +188,7 @@ jobs:
         with:
           persist-credentials: false
       - id: resolve
-        uses: atos-actions/get-playwright-version@8f37f8a8ac44caee931e9e878febaadb33266d6f # v2.0.29
+        uses: atos-actions/get-playwright-version@d79f6785a3ea96c55fe2c81c507eca494ce127f3 # v2.0.31
   e2e:
     name: E2E
     needs: playwright-version

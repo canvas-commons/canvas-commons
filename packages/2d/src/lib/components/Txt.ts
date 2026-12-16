@@ -918,7 +918,9 @@ export class Txt extends Shape {
         leaf.text(value, time, timingFunction, interpolate),
       );
 
-      this.children.context.setter(value);
+      if (!this.text.context.isTaken()) {
+        this.children.context.setter(value);
+      }
       completed = true;
     } finally {
       // Don't leave tweens in a broken state

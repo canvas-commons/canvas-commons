@@ -302,6 +302,10 @@ export class SVG extends Shape {
 
     const autoWidth = this.width.isInitial();
     const autoHeight = this.height.isInitial();
+    const resetSize = () => {
+      if (autoWidth) this.width.reset();
+      if (autoHeight) this.height.reset();
+    };
     this.wrapper.scale(
       this.calculateWrapperScale(currentSVG.size, this.getCurrentSize()),
     );
@@ -309,6 +313,10 @@ export class SVG extends Shape {
     const baseTween = tween(
       time,
       value => {
+        if (this.svg.context.isTaken()) {
+          resetSize();
+          return;
+        }
         const progress = timingFunction(value);
         const remapped = clampRemap(beginning, ending, 0, 1, progress);
 
@@ -342,9 +350,10 @@ export class SVG extends Shape {
         }
       },
       () => {
+        resetSize();
+        // The newer tween draws and disposes the shapes that both share.
+        if (this.svg.context.isTaken()) return;
         this.wrapper.children(this.documentNodes);
-        if (autoWidth) this.width.reset();
-        if (autoHeight) this.height.reset();
 
         for (const {current} of diff.deleted) current.shape.dispose();
         for (const {from} of diff.transformed) {

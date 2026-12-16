@@ -2,13 +2,16 @@ import {
   Color,
   ThreadGenerator,
   TimingFunction,
+  Vector2,
   all,
   linear,
   waitFor,
 } from '@canvas-commons/core';
 import {describe, expect, it} from 'vitest';
+import {useScene2D} from '../../scenes';
 import {Path} from '../Path';
-import {SVG} from '../SVG';
+import {Rect} from '../Rect';
+import {SVG, SVGDocument} from '../SVG';
 import {ShapeProps} from '../Shape';
 import {generatorTest} from './generatorTest';
 import {mockScene2D} from './mockScene2D';
@@ -33,6 +36,21 @@ class TestSVG extends SVG {
     timing: TimingFunction,
   ): ThreadGenerator[] {
     return [...this.generateTransformer(from, to, duration, timing)];
+  }
+}
+
+/** Reads a width instead of markup, as one square with a stable id. */
+class SquareSVG extends SVG {
+  protected override parseSVG(svg: string): SVGDocument {
+    const size = Number(svg);
+    return {
+      size: new Vector2(size, size),
+      nodes: [{id: 'box', shape: new Rect({size, fill: 'white'})}],
+    };
+  }
+
+  public square() {
+    return this.wrapper.childAs<Rect>(0);
   }
 }
 
@@ -148,4 +166,26 @@ describe('SVG', () => {
       }),
     );
   });
+});
+
+describe('SVG morphs that overlap', () => {
+  mockScene2D();
+
+  it(
+    'keeps the shapes of the newer morph when the older one ends',
+    generatorTest(function* () {
+      const svg = new SquareSVG({svg: '10'});
+      useScene2D().getView().add(svg);
+
+      yield svg.svg('100', 1);
+      yield* waitFor(0.2);
+      yield svg.svg('200', 2);
+      yield* waitFor(1.4);
+      const middle = svg.square()?.width();
+      yield* waitFor(0.8);
+
+      expect(middle).toBeGreaterThan(100);
+      expect(svg.square()?.width()).toBe(200);
+    }),
+  );
 });

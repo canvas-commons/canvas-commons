@@ -13,6 +13,8 @@ import {
   Vector2Signal,
   Vector2SignalContext,
   deepLerp,
+  isReactive,
+  unwrap,
 } from '@canvas-commons/core';
 import {Node} from '../components/Node';
 import {makeSignalExtensions} from '../utils/makeSignalExtensions';
@@ -266,8 +268,27 @@ function createSpaceMethod<TSetterValue, TValue extends TSetterValue, TOwner>(
   return method;
 }
 
+/** The only local axis that changes when `axis` changes in a space. */
+function localAxisOf(
+  current: Vector2,
+  toLocal: (
+    value: SignalValue<PossibleVector2>,
+  ) => SignalValue<PossibleVector2>,
+  axis: Axis,
+): Axis | null {
+  const unit = axis === 'x' ? Vector2.right : new Vector2(0, 1);
+  const from = new Vector2(unwrap(toLocal(current)));
+  const step = new Vector2(unwrap(toLocal(current.add(unit)))).sub(from);
+  const moved = AXES.filter(one => Math.abs(step[one]) > step.magnitude * 1e-6);
+  return moved.length === 1 ? moved[0] : null;
+}
+
 function createComponentMethod<TOwner>(
+  signal: Signal<PossibleVector2, Vector2, TOwner>,
   method: SpaceMethod<PossibleVector2, Vector2, TOwner>,
+  toLocal: (
+    value: SignalValue<PossibleVector2>,
+  ) => SignalValue<PossibleVector2>,
   axis: Axis,
 ): ComponentTransformMethod<TOwner> {
   const withComponent = (
@@ -301,6 +322,20 @@ function createComponentMethod<TOwner>(
     if (duration === undefined) {
       return method(withComponent(value));
     }
+    // A target that is a function can move to the other local axis on the way.
+    const localAxis = isReactive(value)
+      ? null
+      : localAxisOf(method(), toLocal, axis);
+    if (localAxis && signal.context instanceof Vector2SignalContext) {
+      const component = signal.context.toSignal()[localAxis];
+      const local = new Vector2(unwrap(toLocal(withComponent(value))));
+      return component(
+        local[localAxis],
+        duration,
+        timingFunction,
+        interpolationFunction,
+      );
+    }
     return method(
       withComponent(value),
       duration,
@@ -326,8 +361,8 @@ function createVectorSpaceMethod<TOwner>(
 ): EnhancedTransformMethod<TOwner> {
   const method = createSpaceMethod(signal, toSpace, toLocal);
   return Object.assign(method, {
-    x: createComponentMethod(method, 'x'),
-    y: createComponentMethod(method, 'y'),
+    x: createComponentMethod(signal, method, toLocal, 'x'),
+    y: createComponentMethod(signal, method, toLocal, 'y'),
   });
 }
 
@@ -549,7 +584,7 @@ export class LayoutPositionSignalContext<
     const spaces = createPositionSpaces(signal, owner);
     attachSpaces(signal, spaces);
     for (const axis of AXES) {
-      const component = createComponentMethod(spaces.local, axis);
+      const component = spaces.local[axis];
       attachSpaces(component, componentSpaces(spaces, axis));
       Object.defineProperty(signal, axis, {
         value: component,

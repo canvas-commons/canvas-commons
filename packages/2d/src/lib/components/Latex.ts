@@ -658,8 +658,10 @@ export class Latex extends SVGNode {
 
     yield* all(...animations, this.size(newSize, time, timingFunction));
 
-    this.svg.context.setter(target.svg);
-    this.tex.context.setter(target.tex);
+    if (!this.tex.context.isTaken()) {
+      this.svg.context.setter(target.svg);
+      this.tex.context.setter(target.tex);
+    }
     this.wrapper.children(this.documentNodes);
     this.wrapper.scale(this.wrapperScale);
     this.releaseLayout();

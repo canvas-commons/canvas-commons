@@ -75,11 +75,16 @@ export class FiltersSignalContext<TOwner> extends SignalContext<
     const to = unwrap(value);
 
     if (areFiltersCompatible(from, to)) {
+      const targets = to.map(filter => filter.value());
       yield* all(
         ...from.map((filter, i) =>
-          filter.value(to[i].value(), duration, timingFunction),
+          filter.value(targets[i], duration, timingFunction),
         ),
       );
+      // A newer tween can still move the filter that this one replaces.
+      for (const [i, filter] of from.entries()) {
+        if (filter.value() !== targets[i]) to[i].value(filter.value);
+      }
       this.set(to);
       return;
     }

@@ -1,6 +1,5 @@
 import {
   BBox,
-  createSignal,
   PossibleVector2,
   SignalValue,
   SimpleSignal,
@@ -272,21 +271,11 @@ export class Line extends Curve {
     Line.distributePoints(diff < 0 ? fromPoints : toPoints, Math.abs(diff));
     Line.rotatePoints(toPoints, fromPoints, closed);
 
-    this.tweenedPoints(fromPoints);
-    yield* tween(
-      time,
-      value => {
-        const progress = timingFunction(value);
-        this.tweenedPoints(polygonPointsLerp(fromPoints, toPoints, progress));
-      },
-      () => {
-        this.tweenedPoints(null);
-        this.points(value);
-      },
-    );
+    yield* tween(time, value => {
+      const progress = timingFunction(value);
+      this.points(polygonPointsLerp(fromPoints, toPoints, progress));
+    });
   }
-
-  private tweenedPoints = createSignal<Vector2[] | null>(null);
 
   public constructor(props: LineProps) {
     super(props);
@@ -302,15 +291,12 @@ export class Line extends Curve {
 
   @computed()
   protected childrenBBox() {
-    let points = this.tweenedPoints();
-    if (!points) {
-      const custom = this.points();
-      points = custom
-        ? custom.map(signal => new Vector2(unwrap(signal)))
-        : this.children()
-            .filter(child => !(child instanceof Layout) || child.isLayoutRoot())
-            .map(child => child.position());
-    }
+    const custom = this.points();
+    const points = custom
+      ? custom.map(signal => new Vector2(unwrap(signal)))
+      : this.children()
+          .filter(child => !(child instanceof Layout) || child.isLayoutRoot())
+          .map(child => child.position());
 
     return BBox.fromPoints(...points);
   }
@@ -323,7 +309,7 @@ export class Line extends Curve {
   @computed()
   public override profile(): CurveProfile {
     return getPolylineProfile(
-      this.tweenedPoints() ?? this.parsedPoints(),
+      this.parsedPoints(),
       this.radius(),
       this.closed(),
     );
@@ -358,7 +344,7 @@ export class Line extends Curve {
     context.lineWidth = 1;
 
     const path = new Path2D();
-    const points = (this.tweenedPoints() ?? this.parsedPoints()).map(point =>
+    const points = this.parsedPoints().map(point =>
       point.transformAsPoint(matrix),
     );
     if (points.length > 0) {

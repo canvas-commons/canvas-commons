@@ -1,4 +1,4 @@
-import {Vector2, createSignal, threads} from '@canvas-commons/core';
+import {Vector2, all, createSignal, threads} from '@canvas-commons/core';
 import 'geometry-polyfill';
 import {beforeEach, describe, expect, test} from 'vitest';
 import {Layout} from '../components/Layout';
@@ -108,6 +108,35 @@ describe('transform signals', () => {
 
       Array.from(threads(() => child.x.abs(1080, 1)));
       expectVector(child.position.abs(), 1080, 580);
+    });
+
+    test.each([0, 90, 180])(
+      'tweens one axis in a space next to the other local axis, at %d degrees',
+      rotation => {
+        parent.rotation(rotation);
+        const local = rotation === 90 ? child.x : child.y;
+
+        Array.from(threads(() => all(local(70, 2), child.x.view(40, 1))));
+
+        expect(local()).toBeCloseTo(70);
+        expect(child.x.view()).toBeCloseTo(40);
+      },
+    );
+
+    test('tweens one axis to a function while the space turns', () => {
+      parent.position(0).rotation(0);
+      child.position(0);
+
+      Array.from(
+        threads(() =>
+          all(
+            child.x.view(() => 100, 1),
+            parent.rotation(90, 1),
+          ),
+        ),
+      );
+
+      expect(child.x.view()).toBeCloseTo(100);
     });
 
     test('converts through a deep hierarchy', () => {

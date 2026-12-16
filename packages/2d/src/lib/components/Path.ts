@@ -80,6 +80,7 @@ export class Path extends Curve {
     // two paths, so it drives the tween instead of the profile lerp.
     if (interpolationFunction !== deepLerp) {
       const from = this.data();
+      this.currentProfile(null);
       yield* tween(
         time,
         value =>
@@ -99,10 +100,12 @@ export class Path extends Curve {
     yield* tween(
       time,
       value => {
+        if (this.data.context.isTaken()) return;
         const progress = timingFunction(value);
         this.currentProfile(interpolator(progress));
       },
       () => {
+        if (this.data.context.isTaken()) return;
         this.currentProfile(null);
         this.data(newPath);
       },

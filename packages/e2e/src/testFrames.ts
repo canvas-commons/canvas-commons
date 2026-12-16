@@ -70,6 +70,11 @@ export const testFrames: Record<string, TestFrame[]> = {
     {frame: 180, label: 'save-3'},
     {frame: -1, label: 'final'},
   ],
+  'tween-overlap': [
+    {frame: 60, label: 'newer-done'},
+    {frame: 100, label: 'older-late'},
+    {frame: -1, label: 'final'},
+  ],
   'node-signal': [
     {frame: 0, label: 'initial'},
     {frame: 120, label: 'peak'},

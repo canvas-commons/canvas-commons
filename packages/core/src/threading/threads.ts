@@ -86,6 +86,7 @@ export function* threads(
         const child = new Thread(result.value);
         thread.value = result.value;
         thread.add(child);
+        child.writer = thread.writer;
 
         queue.push(thread);
         queue.push(child);

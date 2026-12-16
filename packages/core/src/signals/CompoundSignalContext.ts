@@ -2,6 +2,7 @@ import type {InterpolationFunction} from '../tweening/interpolationFunctions';
 import {map} from '../tweening/interpolationFunctions';
 import type {Signal} from './SignalContext';
 import {SignalContext} from './SignalContext';
+import type {WritableLeaf} from './SignalWriter';
 import type {SignalExtensions, SignalValue} from './types';
 import {isReactive, modify} from './utils';
 
@@ -97,6 +98,10 @@ export class CompoundSignalContext<
     }
 
     return this.owner;
+  }
+
+  public override leaves(): WritableLeaf[] {
+    return this.signals.flatMap(([, signal]) => signal.context.leaves());
   }
 
   public override reset(): TOwner {

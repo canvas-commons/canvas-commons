@@ -8,6 +8,8 @@ import {tween} from '../tweening/tween';
 import {errorToLog} from '../utils/errorToLog';
 import {useLogger} from '../utils/useScene';
 import {DependencyContext} from './DependencyContext';
+import type {WritableLeaf} from './SignalWriter';
+import {SignalWriter} from './SignalWriter';
 import {DEFAULT} from './symbols';
 import type {
   SignalExtensions,
@@ -63,7 +65,8 @@ export class SignalContext<
   protected last: TValue | undefined;
   protected tweening = false;
   private runningTweens = 0;
-  private latestTween = 0;
+  /** @internal */
+  public writer: SignalWriter | null = null;
 
   public constructor(
     private initial: SignalValue<TSetterValue> | undefined,
@@ -110,11 +113,18 @@ export class SignalContext<
   }
 
   public set(value: SignalValue<TSetterValue> | typeof DEFAULT): TOwner {
+    if (SignalWriter.isBlocked(this)) {
+      return this.owner;
+    }
     this.extensions.setter(value);
     return this.owner;
   }
 
   public setter(value: SignalValue<TSetterValue> | typeof DEFAULT): TOwner {
+    if (SignalWriter.isBlocked(this)) {
+      return this.owner;
+    }
+
     if (value === DEFAULT) {
       value = this.initial!;
     }
@@ -255,7 +265,7 @@ export class SignalContext<
 
     this.tweening = true;
     this.runningTweens++;
-    const token = ++this.latestTween;
+    const writer = new SignalWriter(this.leaves());
     try {
       yield* this.extensions.tweener(
         value,
@@ -263,10 +273,11 @@ export class SignalContext<
         timingFunction,
         interpolationFunction,
       );
-      if (this.tweening && token === this.latestTween) {
+      if (this.tweening) {
         this.set(value);
       }
     } finally {
+      writer.release();
       this.tweening = --this.runningTweens > 0;
     }
   }
@@ -287,6 +298,16 @@ export class SignalContext<
         ),
       );
     });
+  }
+
+  /** @internal Whether a newer tween took this signal from the current one. */
+  public isTaken(): boolean {
+    return this.leaves().every(SignalWriter.isBlocked);
+  }
+
+  /** @internal The signals that hold the value of this one. */
+  public leaves(): WritableLeaf[] {
+    return [this];
   }
 
   public override dispose() {

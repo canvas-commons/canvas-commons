@@ -1,5 +1,6 @@
 import {useThread} from '../utils/useThread';
 import {DependencyContext} from './DependencyContext';
+import {SignalWriter} from './SignalWriter';
 
 export class DeferredEffectContext extends DependencyContext {
   private readonly unsubscribe;
@@ -13,7 +14,7 @@ export class DeferredEffectContext extends DependencyContext {
     if (this.event.isRaised()) {
       this.clearDependencies();
       this.startCollecting();
-      this.callback();
+      SignalWriter.detach(this.callback);
       this.finishCollecting();
       this.event.reset();
     }

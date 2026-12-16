@@ -1,12 +1,13 @@
 import {EventDispatcher} from '../events/EventDispatcher';
 import {noop} from '../flow/noop';
 import {createSignal} from '../signals/createSignal';
+import type {SignalWriter} from '../signals/SignalWriter';
 import {useLogger} from '../utils/useScene';
 import {endThread, isThreadRunning, startThread} from '../utils/useThread';
-import type {ThreadGenerator} from './ThreadGenerator';
-import {isThreadGenerator} from './ThreadGenerator';
 import reusedGenerator from './__logs__/reused-generator';
 import {getTaskName, setTaskName} from './names';
+import type {ThreadGenerator} from './ThreadGenerator';
+import {isThreadGenerator} from './ThreadGenerator';
 
 /**
  * A class representing an individual thread.
@@ -66,6 +67,8 @@ export class Thread {
   }
 
   public parent: Thread | null = null;
+  /** @internal */
+  public writer: SignalWriter | null = null;
   private isCanceled = false;
   private isPaused = false;
   private fixedTime = 0;

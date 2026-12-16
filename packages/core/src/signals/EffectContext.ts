@@ -1,4 +1,5 @@
 import {DependencyContext} from './DependencyContext';
+import {SignalWriter} from './SignalWriter';
 
 export class EffectContext extends DependencyContext {
   public constructor(private readonly callback: () => void) {
@@ -10,7 +11,7 @@ export class EffectContext extends DependencyContext {
   private update = () => {
     this.clearDependencies();
     this.startCollecting();
-    this.callback();
+    SignalWriter.detach(this.callback);
     this.finishCollecting();
     this.event.reset();
   };

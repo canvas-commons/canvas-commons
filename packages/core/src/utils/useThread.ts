@@ -7,7 +7,7 @@ const ThreadStack: Thread[] = [];
  * Get a reference to the current thread.
  */
 export function useThread(): Thread {
-  const thread = ThreadStack.at(-1);
+  const thread = findCurrentThread();
   if (!thread) {
     throw new DetailedError(
       'The thread is not available in the current context.',
@@ -16,6 +16,11 @@ export function useThread(): Thread {
     );
   }
   return thread;
+}
+
+/** @internal */
+export function findCurrentThread(): Thread | undefined {
+  return ThreadStack.at(-1);
 }
 
 export function startThread(thread: Thread) {

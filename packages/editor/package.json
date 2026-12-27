@@ -43,8 +43,8 @@
   "dependencies": {
     "@canvas-commons/core": "workspace:^",
     "@preact/signals": "catalog:",
-    "highlight.js": "^11.12.0",
-    "marked": "^18.0.13",
+    "highlight.js": "^11.13.0",
+    "marked": "^18.4.2",
     "preact": "catalog:"
   },
   "devDependencies": {
